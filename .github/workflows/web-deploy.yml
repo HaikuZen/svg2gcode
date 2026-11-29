@@ -1,8 +1,8 @@
 name: Deploy svg2gcode-web
 on:
-  # Every push to this branch republishes haikuzen.github.io/svg2gcode/.
+  # Every push to main republishes haikuzen.github.io/svg2gcode/.
   push:
-    branches: [feature/fit-to-area-and-bed-check]
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
