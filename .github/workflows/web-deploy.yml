@@ -1,5 +1,8 @@
 name: Deploy svg2gcode-web
 on:
+  # Every push to main republishes haikuzen.github.io/svg2gcode/.
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
