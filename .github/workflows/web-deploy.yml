@@ -40,7 +40,7 @@ jobs:
       - name: Trunk build
         run: |
           cd web
-          trunk build --release --public-url https://sameer.github.io/svg2gcode/
+          trunk build --release --public-url /${{ github.event.repository.name }}/
       - name: Upload to Github Pages
         uses: actions/upload-pages-artifact@v3
         with:
