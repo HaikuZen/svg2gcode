@@ -20,7 +20,7 @@ use svg2gcode::{
 };
 use svg2star::{
     lower::{ConversionOptions, svg_to_turtle},
-    turtle::{ColorLayers, CoordinateSystem, SvgPreviewTurtle},
+    turtle::{CoordinateSystem, SvgPreviewTurtle, svg_to_layer_previews},
 };
 use yew::prelude::*;
 
@@ -284,20 +284,64 @@ fn app() -> Html {
                     {
                         for app_store.svgs.iter().enumerate().map(|(i, svg)| {
                             let svg_base64 = base64::engine::general_purpose::STANDARD_NO_PAD.encode(svg.content.as_bytes());
-                            let preview_svg = Document::parse_with_options(
+                            let config = &app_store.settings.conversion.inner;
+                            let (preview_svg, layer_previews) = Document::parse_with_options(
                                 svg.content.as_str(),
                                 ParsingOptions { allow_dtd: true, ..Default::default() },
                             )
                             .ok()
                             .map_or_default(|doc| {
                                 let options = ConversionOptions { dimensions: svg.dimensions };
-                                let config = &app_store.settings.conversion.inner;
-                                let turtle = if config.split_by_color {
-                                    SvgPreviewTurtle::with_color_layers(ColorLayers::from_config(config))
+                                if config.split_by_color {
+                                    svg_to_layer_previews(&doc, config, options)
                                 } else {
-                                    SvgPreviewTurtle::default()
-                                };
-                                svg_to_turtle(&doc, config, options, turtle, CoordinateSystem::YUp).into_preview()
+                                    let preview = svg_to_turtle(&doc, config, options, SvgPreviewTurtle::default(), CoordinateSystem::YUp).into_preview();
+                                    (preview, vec![])
+                                }
+                            });
+                            let layers_body = (!layer_previews.is_empty()).then(|| html_nested!{
+                                <div>
+                                    <p class="text-center"><small>{format!("{} files, in plotting order", layer_previews.len())}</small></p>
+                                    <div class={classes!("columns", "layer-previews")}>
+                                        { for layer_previews.into_iter().enumerate().map(|(n, layer)| {
+                                            let swatch = layer.key.color().map_or_else(
+                                                || "background: repeating-linear-gradient(45deg, #ccc 0 3px, #fff 3px 6px)".to_owned(),
+                                                |color| format!("background: {color}"),
+                                            );
+                                            let title = if layer.source_colors.len() > 1 {
+                                                format!(
+                                                    "{}, {} paths from {}",
+                                                    layer.key,
+                                                    layer.paths,
+                                                    layer.source_colors.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+                                                )
+                                            } else {
+                                                format!("{}, {} paths", layer.key, layer.paths)
+                                            };
+                                            let src = format!(
+                                                "data:image/svg+xml;base64,{}",
+                                                base64::engine::general_purpose::STANDARD_NO_PAD.encode(layer.svg.as_bytes()),
+                                            );
+                                            let open = {
+                                                let bytes = layer.svg.into_bytes();
+                                                Callback::from(move |_: MouseEvent| open_svg_in_new_tab(&bytes))
+                                            };
+                                            html!{
+                                                <div class={classes!("column", "col-3", "col-sm-4", "col-xs-6")} title={title.clone()}>
+                                                    <img class="img-responsive" style="cursor:pointer; border: 1px solid #e7e9ed" src={src} alt={title} onclick={open} />
+                                                    <p class="text-center text-ellipsis">
+                                                        <small>
+                                                            <span style={format!("display:inline-block; width:0.8em; height:0.8em; margin-right:0.3em; vertical-align:middle; border:1px solid #888; {swatch}")}></span>
+                                                            {format!("{}. {}", n + 1, layer.key)}
+                                                            <br/>
+                                                            {format!("{} paths", layer.paths)}
+                                                        </small>
+                                                    </p>
+                                                </div>
+                                            }
+                                        }) }
+                                    </div>
+                                </div>
                             });
                             let preview_svg_base64 = base64::engine::general_purpose::STANDARD_NO_PAD.encode(preview_svg.as_bytes());
                             let open_preview = {
@@ -336,6 +380,7 @@ fn app() -> Html {
                                                 </div>
                                             </div>
                                         )}
+                                        body={layers_body}
                                         footer={footer}
                                     />
                                 </div>
