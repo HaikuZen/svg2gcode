@@ -17,8 +17,8 @@ use crate::{
         visit::ExpansionState,
     },
     turtle::{
-        CleanupTurtle, CoordinateSystem, DpiConvertingTurtle, PreprocessTurtle,
-        StrokeCollectingTurtle, Terrarium, Turtle,
+        CleanupTurtle, ColorLayers, CoordinateSystem, DpiConvertingTurtle, LayerKey,
+        PreprocessTurtle, StrokeCollectingTurtle, Terrarium, Turtle,
         elements::{Stroke, minimize_travel_time},
     },
 };
@@ -83,6 +83,22 @@ pub struct ConversionConfig {
     /// Removes detail finer than the pen, such as wobble from tracing. Simplified paths are made of
     /// straight lines only. Measured on the final drawing, after scaling. `None` disables the behavior.
     pub simplify: Option<f64>,
+    /// Split the output into one layer per color, e.g. one g-code file per pen.
+    ///
+    /// A path's color is its stroke color, or its fill color when drawn by
+    /// [`ConversionConfig::fill_as_outline`]. Paths without a plain color (gradients, patterns)
+    /// go into an "other" layer. Fit to area, origin and path optimization are computed so the
+    /// layers line up on paper. See [`crate::turtle::LayerSplittingTurtle`].
+    pub split_by_color: bool,
+    /// Colors of the available pens. When set, each color goes to the layer of the nearest pen
+    /// (by perceived color difference), so many similar colors can be plotted with a few pens.
+    /// When empty, each distinct color gets its own layer.
+    pub pen_palette: Vec<crate::turtle::Rgb>,
+    /// Colors not to draw at all, such as a white background.
+    ///
+    /// With a [`ConversionConfig::pen_palette`], colors nearer to a skip color than to any pen are
+    /// skipped. Without one, only exact matches are skipped. Applies with or without splitting.
+    pub skip_colors: Vec<crate::turtle::Rgb>,
 }
 
 const fn zero_origin() -> [Option<f64>; 2] {
@@ -103,6 +119,9 @@ impl Default for ConversionConfig {
             fill_as_outline: false,
             min_shape_size: None,
             simplify: None,
+            split_by_color: false,
+            pen_palette: vec![],
+            skip_colors: vec![],
         }
     }
 }
@@ -194,9 +213,15 @@ pub fn svg_to_turtle<T: Turtle>(
 
     let bounding_box_generator = || {
         let mut visitor = ConversionVisitor {
+            // Skipped colors don't count towards the drawing's size.
             terrarium: Terrarium::new(DpiConvertingTurtle::new(
                 config.dpi,
-                PreprocessTurtle::default(),
+                CleanupTurtle::new(
+                    PreprocessTurtle::default(),
+                    None,
+                    None,
+                    ColorLayers::from_config(config),
+                ),
             )),
             coordinate_system,
             config,
@@ -215,7 +240,7 @@ pub fn svg_to_turtle<T: Turtle>(
         visit::depth_first_visit(doc, &mut visitor);
         visitor.end();
 
-        visitor.terrarium.finish().into_inner()
+        visitor.terrarium.finish().into_inner().into_inner()
     };
 
     // Convert from millimeters to user units
@@ -263,7 +288,12 @@ pub fn svg_to_turtle<T: Turtle>(
     let mut conversion_visitor = ConversionVisitor {
         terrarium: Terrarium::new(DpiConvertingTurtle::new(
             config.dpi,
-            CleanupTurtle::new(turtle, config.min_shape_size, config.simplify),
+            CleanupTurtle::new(
+                turtle,
+                config.min_shape_size,
+                config.simplify,
+                ColorLayers::from_config(config),
+            ),
         )),
         coordinate_system,
         config,
@@ -376,7 +406,29 @@ fn svg_to_optimized_strokes<'a, 'input>(
     collect_visitor.end();
     collect_visitor.terrarium.pop_transform();
     let strokes = collect_visitor.terrarium.finish().into_strokes();
-    minimize_travel_time(strokes, starting_point)
+    let color_layers = ColorLayers::from_config(config);
+    let strokes = strokes
+        .into_iter()
+        .filter(|s| color_layers.assign(s.color()).is_some());
+    if !color_layers.split {
+        return minimize_travel_time(strokes.collect(), starting_point);
+    }
+    // Optimize each layer on its own: layers are plotted separately, each from the starting point.
+    let mut layers: Vec<(LayerKey, Vec<Stroke>)> = vec![];
+    for stroke in strokes {
+        let key = color_layers
+            .assign(stroke.color())
+            .expect("skipped strokes were filtered out");
+        match layers.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, layer)) => layer.push(stroke),
+            None => layers.push((key, vec![stroke])),
+        }
+    }
+    layers.sort_by(|a, b| LayerKey::plot_order(&a.0, &b.0));
+    layers
+        .into_iter()
+        .flat_map(|(_, layer)| minimize_travel_time(layer, starting_point))
+        .collect()
 }
 
 fn node_name<'input>(node: Node<'_, 'input>, attr_to_print: Option<&str>) -> Cow<'input, str> {

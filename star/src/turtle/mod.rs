@@ -17,14 +17,19 @@ pub mod elements;
 
 mod cleanup;
 mod collect;
+mod color;
 mod dpi;
 
 mod preprocess;
 mod svg_preview;
 
 pub use self::{
-    cleanup::CleanupTurtle, collect::StrokeCollectingTurtle, dpi::DpiConvertingTurtle,
-    preprocess::PreprocessTurtle, svg_preview::SvgPreviewTurtle,
+    cleanup::CleanupTurtle,
+    collect::StrokeCollectingTurtle,
+    color::{BLACK, ColorLayers, Layer, LayerKey, LayerSplittingTurtle, Rgb, parse_color_list},
+    dpi::DpiConvertingTurtle,
+    preprocess::PreprocessTurtle,
+    svg_preview::SvgPreviewTurtle,
 };
 
 /// The coordinate system expected by a [`Turtle`] implementation.
@@ -66,6 +71,8 @@ pub(crate) struct Terrarium<T: Turtle + std::fmt::Debug> {
     previous_quadratic_control: Option<Point<f64>>,
     previous_cubic_control: Option<Point<f64>>,
     comment: Option<String>,
+    /// Source color for the strokes of the next path.
+    color: Option<Rgb>,
     current_bounds: Option<Box2D<f64>>,
     bounds_stack: Vec<Option<Box2D<f64>>>,
     clip_stack: ClipStack,
@@ -83,6 +90,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
             previous_quadratic_control: None,
             previous_cubic_control: None,
             comment: None,
+            color: None,
             current_bounds: None,
             bounds_stack: vec![],
             clip_stack: ClipStack::default(),
@@ -475,6 +483,11 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
         self.comment = Some(comment);
     }
 
+    /// Sets the source color for the strokes of the next [`Self::apply_path`].
+    pub fn set_color(&mut self, color: Option<Rgb>) {
+        self.color = color;
+    }
+
     /// Maps [`PathSegments`](PathSegment) into concrete operations.
     pub fn apply_path(&mut self, path: impl IntoIterator<Item = PathSegment>) {
         use PathSegment::{
@@ -487,6 +500,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
         let mut start_point = Point::zero();
         let mut commands = vec![];
         let mut path_comment = self.comment.take();
+        let path_color = self.color.take();
         let mut strokes = vec![];
 
         let mut push_stroke = |stroke_start: Point<f64>, commands: &mut Vec<DrawCommand>| {
@@ -494,7 +508,8 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
                 return;
             }
             let cmds = std::mem::take(commands);
-            strokes.push(Stroke::new(stroke_start, cmds, path_comment.take()));
+            strokes
+                .push(Stroke::new(stroke_start, cmds, path_comment.take()).with_color(path_color));
         };
 
         for segment in path {
@@ -620,6 +635,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
             previous_quadratic_control: self.previous_quadratic_control,
             previous_cubic_control: self.previous_cubic_control,
             comment: self.comment.clone(),
+            color: None,
             current_bounds: self.current_bounds,
             bounds_stack: vec![],
             clip_stack: if apply_clip {

@@ -273,6 +273,8 @@ pub struct Stroke {
     commands: Vec<DrawCommand>,
     /// Largely for debugging purposes.
     comment: Option<String>,
+    /// Source color, used to split output into layers (see [`crate::turtle::ColorLayers`]).
+    color: Option<crate::turtle::Rgb>,
 }
 
 impl Stroke {
@@ -285,7 +287,19 @@ impl Stroke {
             start_point,
             commands,
             comment,
+            color: None,
         }
+    }
+
+    /// Sets the source color (see [`Self::color`]).
+    pub fn with_color(mut self, color: Option<crate::turtle::Rgb>) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// The color of the SVG element this stroke came from, if it has a plain color.
+    pub fn color(&self) -> Option<crate::turtle::Rgb> {
+        self.color
     }
 
     pub fn start_point(&self) -> Point<f64> {

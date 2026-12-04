@@ -18,7 +18,7 @@ use roxmltree::ParsingOptions;
 use svg2gcode::{
     Machine, check_bed_bounds,
     config::{BedCheck, ConversionOptions, Settings, SupportedFunctionality, Version},
-    svg_to_gcode_with_bounds,
+    layers_bounds, parse_color_list, svg_to_gcode_layers, svg_to_gcode_with_bounds,
 };
 use svgtypes::LengthListParser;
 
@@ -136,6 +136,24 @@ struct Opt {
     /// A value around your pen width (i.e. 0.3) is a good start.
     #[arg(long)]
     simplify: Option<f64>,
+    /// Write one g-code file per color, e.g. one per pen (needs --out)
+    ///
+    /// With `-o drawing.gcode`, writes `drawing.<color>.gcode` for each color, lightest first.
+    /// A path's color is its stroke color, or its fill color with --fill-as-outline.
+    #[arg(long)]
+    split_by_color: Option<bool>,
+    /// Colors of your pens, i.e. "#000, #c00, blue"
+    ///
+    /// With --split-by-color, each color goes to the file of the nearest pen
+    /// (`drawing.pen1-000000.gcode`, ...), so images with many similar colors need only a few pens.
+    #[arg(long)]
+    pens: Option<String>,
+    /// Colors not to draw at all, i.e. "#fff" for a white background
+    ///
+    /// With --pens, colors nearer to a skip color than to any pen are skipped.
+    /// Without, only exact matches are skipped.
+    #[arg(long)]
+    skip_colors: Option<String>,
     /// Width and height of the machine's bed in mm (i.e. 300,200), starting at 0,0
     ///
     /// The drawing is checked against it after conversion; see `--bed-check`.
@@ -271,6 +289,22 @@ fn main() -> io::Result<()> {
         if let Some(simplify) = opt.simplify {
             assert!(simplify >= 0., "--simplify must not be negative");
             settings.conversion.inner.simplify = Some(simplify);
+        }
+        if let Some(split_by_color) = opt.split_by_color {
+            settings.conversion.inner.split_by_color = split_by_color;
+        }
+        if let Some(pens) = opt.pens {
+            settings.conversion.inner.pen_palette =
+                parse_color_list(&pens).unwrap_or_else(|err| panic!("--pens: {err}"));
+        }
+        if let Some(skip_colors) = opt.skip_colors {
+            settings.conversion.inner.skip_colors =
+                parse_color_list(&skip_colors).unwrap_or_else(|err| panic!("--skip-colors: {err}"));
+        }
+        if !settings.conversion.inner.split_by_color
+            && !settings.conversion.inner.pen_palette.is_empty()
+        {
+            warn!("--pens only has an effect with --split-by-color true");
         }
         if let Some(fill_as_outline) = opt.fill_as_outline {
             settings.conversion.inner.fill_as_outline = fill_as_outline;
@@ -451,42 +485,85 @@ fn main() -> io::Result<()> {
     )
     .unwrap();
 
+    let format_options = || FormatOptions {
+        line_numbers: settings.postprocess.line_numbers,
+        checksums: settings.postprocess.checksums,
+        newline_before_comment: settings.postprocess.newline_before_comment,
+        ..Default::default()
+    };
+    let check_bed = |bounds| {
+        if let Err(out_of_bounds) = check_bed_bounds(bounds, settings.machine.bed_size) {
+            match settings.machine.bed_check {
+                BedCheck::Error => {
+                    error!(
+                        "{out_of_bounds}. No g-code was written. Try --fit-to-area or --origin to move the drawing onto the bed, or --bed-check warn to write it anyway."
+                    );
+                    std::process::exit(1);
+                }
+                BedCheck::Warn => warn!("{out_of_bounds}"),
+            }
+        }
+    };
+
+    if settings.conversion.inner.split_by_color {
+        let Some(out_path) = opt.out else {
+            error!(
+                "--split-by-color writes one file per color, so it needs an output path (i.e. -o drawing.gcode)"
+            );
+            std::process::exit(1);
+        };
+        let layers = svg_to_gcode_layers(&document, &settings.conversion, options, machine);
+        check_bed(layers_bounds(&layers));
+        if layers.is_empty() {
+            warn!(
+                "Nothing to draw: no paths with a stroke were found. Try --fill-as-outline true."
+            );
+            return Ok(());
+        }
+        for layer in &layers {
+            let path = layer_path(&out_path, &layer.key.name());
+            format_gcode_io(&layer.program, format_options(), File::create(&path)?)?;
+            let colors = layer
+                .source_colors
+                .iter()
+                .take(8)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = layer.source_colors.len().saturating_sub(8);
+            info!(
+                "Wrote {}: {}, {} paths{}",
+                path.display(),
+                layer.key,
+                layer.paths,
+                match (layer.source_colors.len(), more) {
+                    (0 | 1, _) => String::new(),
+                    (n, 0) => format!(" from {n} colors: {colors}"),
+                    (n, more) => format!(" from {n} colors: {colors} and {more} more"),
+                }
+            );
+        }
+        return Ok(());
+    }
+
     let (program, bounds) =
         svg_to_gcode_with_bounds(&document, &settings.conversion, options, machine);
-
-    if let Err(out_of_bounds) = check_bed_bounds(bounds, settings.machine.bed_size) {
-        match settings.machine.bed_check {
-            BedCheck::Error => {
-                error!(
-                    "{out_of_bounds}. No g-code was written. Try --fit-to-area or --origin to move the drawing onto the bed, or --bed-check warn to write it anyway."
-                );
-                std::process::exit(1);
-            }
-            BedCheck::Warn => warn!("{out_of_bounds}"),
-        }
-    }
+    check_bed(bounds);
 
     if let Some(out_path) = opt.out {
-        format_gcode_io(
-            &program,
-            FormatOptions {
-                line_numbers: settings.postprocess.line_numbers,
-                checksums: settings.postprocess.checksums,
-                newline_before_comment: settings.postprocess.newline_before_comment,
-                ..Default::default()
-            },
-            File::create(out_path)?,
-        )
+        format_gcode_io(&program, format_options(), File::create(out_path)?)
     } else {
-        format_gcode_io(
-            &program,
-            FormatOptions {
-                line_numbers: settings.postprocess.line_numbers,
-                checksums: settings.postprocess.checksums,
-                newline_before_comment: settings.postprocess.newline_before_comment,
-                ..Default::default()
-            },
-            std::io::stdout(),
-        )
+        format_gcode_io(&program, format_options(), std::io::stdout())
     }
+}
+
+/// `drawing.gcode` with layer `pen1-000000` becomes `drawing.pen1-000000.gcode`.
+fn layer_path(out_path: &std::path::Path, layer_name: &str) -> PathBuf {
+    let stem = out_path
+        .file_stem()
+        .map_or_else(|| "output".into(), |s| s.to_string_lossy());
+    let extension = out_path
+        .extension()
+        .map_or_else(|| "gcode".into(), |e| e.to_string_lossy());
+    out_path.with_file_name(format!("{stem}.{layer_name}.{extension}"))
 }

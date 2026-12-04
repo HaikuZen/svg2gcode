@@ -94,3 +94,32 @@ pub fn cleanup_help() -> Html {
         </Help>
     }
 }
+
+/// Help for splitting output by color.
+#[function_component(ColorLayersHelp)]
+pub fn color_layers_help() -> Html {
+    html! {
+        <Help title="How to split output by color">
+            <p>{"Splitting makes one G-Code file per color, so you can plot each with a different pen, changing pens between files. The files are downloaded together as a zip and named after their color, such as "}<code>{"poster.pen1-000000.gcode"}</code>{"."}</p>
+            <ul>
+                <li>{"A path's color is its stroke color, or its fill color when \"Draw outlines of filled shapes\" is ticked. Paths with a gradient or pattern go into an \"other\" file."}</li>
+                <li>{"Files are ordered from the lightest color to the darkest. Plotting in that order keeps dark ink from smudging into light ink."}</li>
+                <li>{"All files share the same position, scale and origin, so the colors line up on paper. Keep the paper still between pens."}</li>
+                <li>{"The preview shows each path in the color of its pen."}</li>
+            </ul>
+            <p><strong>{"Pen colors"}</strong></p>
+            <ul>
+                <li>{"Without pen colors, every distinct color gets its own file. Images traced into SVG often have dozens of similar shades."}</li>
+                <li>{"With pen colors, each color goes to the pen it looks most similar to, so a traced image needs only a few pens. Enter the colors of the pens you have, such as "}<code>{"#000, #c0392b, #f39c12, #2e5cb8"}</code>{"."}</li>
+                <li>{"Any CSS color works: "}<code>{"#f80"}</code>{", "}<code>{"#ff8800"}</code>{", "}<code>{"rgb(255, 136, 0)"}</code>{" or "}<code>{"orange"}</code>{"."}</li>
+            </ul>
+            <p><strong>{"Skip colors"}</strong></p>
+            <ul>
+                <li>{"Paths in these colors aren't drawn, with or without splitting. Use it for a white background or the paper color."}</li>
+                <li>{"With pen colors, a color is skipped when it looks more similar to a skip color than to any pen. Very light colors may be skipped along with white, which is usually right, since they barely show on white paper. To keep one, add a pen close to it."}</li>
+                <li>{"Without pen colors, only exact matches are skipped."}</li>
+            </ul>
+            <p>{"Edges shared by two colors are drawn once in each color, since each area is outlined separately."}</p>
+        </Help>
+    }
+}

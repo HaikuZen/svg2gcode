@@ -1,7 +1,7 @@
 use lyon_geom::{LineSegment, Point};
 
 use super::{
-    Turtle,
+    ColorLayers, Turtle,
     elements::{DrawCommand, ExactArc, Shape, Stroke},
 };
 
@@ -9,19 +9,27 @@ use super::{
 ///
 /// - Drops strokes smaller than [`crate::lower::ConversionConfig::min_shape_size`], e.g. dithering specks.
 /// - Simplifies strokes to within [`crate::lower::ConversionConfig::simplify`], removing detail finer than the pen.
+/// - Drops strokes whose color is skipped (see [`crate::lower::ConversionConfig::skip_colors`]).
 #[derive(Debug)]
 pub struct CleanupTurtle<T: Turtle> {
     inner: T,
     min_shape_size: Option<f64>,
     simplify: Option<f64>,
+    color_layers: ColorLayers,
 }
 
 impl<T: Turtle> CleanupTurtle<T> {
-    pub fn new(inner: T, min_shape_size: Option<f64>, simplify: Option<f64>) -> Self {
+    pub fn new(
+        inner: T,
+        min_shape_size: Option<f64>,
+        simplify: Option<f64>,
+        color_layers: ColorLayers,
+    ) -> Self {
         Self {
             inner,
             min_shape_size: min_shape_size.filter(|v| *v > 0.),
             simplify: simplify.filter(|v| *v > 0.),
+            color_layers,
         }
     }
 
@@ -49,6 +57,9 @@ impl<T: Turtle> Turtle for CleanupTurtle<T> {
     }
 
     fn stroke(&mut self, stroke: Stroke) {
+        if self.color_layers.assign(stroke.color()).is_none() {
+            return;
+        }
         if let Some(min_size) = self.min_shape_size {
             let bbox = stroke.bounding_box();
             if bbox.width().max(bbox.height()) < min_size {
@@ -114,6 +125,7 @@ pub fn simplify_stroke(stroke: &Stroke, epsilon: f64) -> Stroke {
         commands,
         stroke.comment().map(ToOwned::to_owned),
     )
+    .with_color(stroke.color())
 }
 
 /// Keeps the endpoints and recursively keeps the point farthest from the chord while it is over `epsilon` away.
@@ -255,7 +267,8 @@ mod tests {
 
     #[test]
     fn small_strokes_are_dropped_by_width_or_height() {
-        let mut turtle = CleanupTurtle::new(Collect::default(), Some(2.), None);
+        let mut turtle =
+            CleanupTurtle::new(Collect::default(), Some(2.), None, ColorLayers::default());
         turtle.stroke(polyline(&[(0., 0.), (1., 1.)])); // 1 x 1: dropped
         turtle.stroke(polyline(&[(0., 0.), (3., 0.5)])); // 3 wide: kept
         turtle.stroke(polyline(&[(0., 0.), (0.1, 2.5)])); // 2.5 tall: kept

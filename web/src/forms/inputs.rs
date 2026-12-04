@@ -179,3 +179,58 @@ optional_mm_input! {
         simplify,
     }
 }
+
+/// Defines inputs for comma separated color lists, where an empty field means none.
+macro_rules! color_list_input {
+    ($($name: ident { $label: literal, $desc: literal, $placeholder: literal, $field: ident, })*) => {
+        $(
+            paste! {
+                #[function_component([<$name Input>])]
+                pub fn [<$name:snake:lower _input>]() -> Html {
+                    let app_state = use_store_value::<AppState>();
+                    let (form_state, form_dispatch) = use_store::<FormState>();
+                    let oninput = form_dispatch.reduce_mut_callback_with(|state, event: InputEvent| {
+                        let value = event.target_unchecked_into::<HtmlInputElement>().value();
+                        state.$field = if value.trim().is_empty() {
+                            None
+                        } else {
+                            Some(svg2gcode::parse_color_list(&value).map(|_| value))
+                        };
+                    });
+                    let default = (!app_state.settings.conversion.inner.$field.is_empty()).then(|| {
+                        app_state.settings.conversion.inner.$field
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    });
+                    html! {
+                        <FormGroup success={form_state.$field.as_ref().map(Result::is_ok)}>
+                            <Input<String, String> label=$label desc=$desc
+                                placeholder={Some($placeholder.to_owned())}
+                                default={default}
+                                parsed={form_state.$field.clone()}
+                                oninput={oninput}
+                            />
+                        </FormGroup>
+                    }
+                }
+            }
+        )*
+    };
+}
+
+color_list_input! {
+    PenPalette {
+        "Pen colors",
+        "Colors of your pens, separated by commas. Each color in the drawing goes to the nearest pen. Leave empty for one file per exact color.",
+        "#000, #c0392b, #2e5cb8",
+        pen_palette,
+    }
+    SkipColors {
+        "Skip colors",
+        "Colors not to draw at all, such as a white background. Leave empty to draw every color.",
+        "#fff",
+        skip_colors,
+    }
+}

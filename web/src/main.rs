@@ -1,23 +1,26 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 use std::{
-    io::Cursor,
+    io::{Cursor, Write},
     path::{Path, PathBuf},
 };
 
 use base64::Engine;
 use g_code::{
-    emit::{FormatOptions, format_gcode_fmt, format_gcode_io},
+    emit::{FormatOptions, format_gcode_fmt},
     parse::snippet_parser,
 };
 use getrandom as _; // activate wasm_js backend for wasm32-unknown-unknown
 use js_sys::Date;
 use log::Level;
 use roxmltree::{Document, ParsingOptions};
-use svg2gcode::{Machine, check_bed_bounds, config::BedCheck, svg_to_gcode_with_bounds};
+use svg2gcode::{
+    Machine, check_bed_bounds, config::BedCheck, layers_bounds, svg_to_gcode_layers,
+    svg_to_gcode_with_bounds,
+};
 use svg2star::{
     lower::{ConversionOptions, svg_to_turtle},
-    turtle::{CoordinateSystem, SvgPreviewTurtle},
+    turtle::{ColorLayers, CoordinateSystem, SvgPreviewTurtle},
 };
 use yew::prelude::*;
 
@@ -62,15 +65,35 @@ fn app() -> Html {
         let app_store = app_store.clone();
         Callback::from(move |_| {
             generating_setter.set(true);
-            let mut zip = ZipWriter::new(Cursor::new(vec![]));
-            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            let settings = &app_store.settings;
+            let split = settings.conversion.inner.split_by_color;
+            let format = |program: &[g_code::emit::Token<'_>]| {
+                let mut acc = String::new();
+                format_gcode_fmt(
+                    program,
+                    FormatOptions {
+                        checksums: settings.postprocess.checksums,
+                        line_numbers: settings.postprocess.line_numbers,
+                        newline_before_comment: settings.postprocess.newline_before_comment,
+                        ..Default::default()
+                    },
+                    &mut acc,
+                )
+                .unwrap();
+                acc
+            };
 
             let mut bed_messages = vec![];
-            let mut zipped_files = 0;
-
-            if app_store.svgs.len() > 1 {
-                zip.add_directory("svg2gcode_output", opts).unwrap();
-            }
+            let mut empty_messages = vec![];
+            // (path, g-code) for every file to download
+            let mut files: Vec<(PathBuf, String)> = vec![];
+            let in_folder = |name: String| {
+                if app_store.svgs.len() > 1 {
+                    PathBuf::from("svg2gcode_output").join(name)
+                } else {
+                    PathBuf::from(name)
+                }
+            };
 
             for svg in &app_store.svgs {
                 let options = ConversionOptions {
@@ -121,17 +144,36 @@ fn app() -> Html {
                 )
                 .unwrap();
 
-                let (program, bounds) = svg_to_gcode_with_bounds(
-                    &document,
-                    &app_store.settings.conversion,
-                    options,
-                    machine,
-                );
+                let stem = Path::new(svg.filename.as_str())
+                    .file_stem()
+                    .map_or_else(|| "output".to_owned(), |s| s.to_string_lossy().into_owned());
 
-                if let Err(out_of_bounds) =
-                    check_bed_bounds(bounds, app_store.settings.machine.bed_size)
-                {
-                    match app_store.settings.machine.bed_check {
+                // Convert, then check the whole drawing against the bed before keeping any file.
+                let (outputs, bounds) = if split {
+                    let layers =
+                        svg_to_gcode_layers(&document, &settings.conversion, options, machine);
+                    let bounds = layers_bounds(&layers);
+                    let outputs = layers
+                        .iter()
+                        .map(|layer| {
+                            (
+                                in_folder(format!("{stem}.{}.gcode", layer.key.name())),
+                                format(&layer.program),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    (outputs, bounds)
+                } else {
+                    let (program, bounds) =
+                        svg_to_gcode_with_bounds(&document, &settings.conversion, options, machine);
+                    (
+                        vec![(in_folder(format!("{stem}.gcode")), format(&program))],
+                        bounds,
+                    )
+                };
+
+                if let Err(out_of_bounds) = check_bed_bounds(bounds, settings.machine.bed_size) {
+                    match settings.machine.bed_check {
                         BedCheck::Error => {
                             bed_messages.push(format!(
                                 "{}: {out_of_bounds}. Skipped, no G-Code was generated.",
@@ -146,81 +188,62 @@ fn app() -> Html {
                         }
                     }
                 }
-
-                let filepath = if app_store.svgs.len() > 1 {
-                    PathBuf::from("svg2gcode_output")
-                        .join(Path::new(svg.filename.as_str()).with_extension("gcode"))
-                } else {
-                    Path::new(svg.filename.as_str()).with_extension("gcode")
-                };
-
-                match app_store.svgs.len() {
-                    0 => unreachable!(),
-                    1 => {
-                        let gcode = {
-                            let mut acc = String::new();
-                            format_gcode_fmt(
-                                &program,
-                                FormatOptions {
-                                    checksums: app_store.settings.postprocess.checksums,
-                                    line_numbers: app_store.settings.postprocess.line_numbers,
-                                    newline_before_comment: app_store
-                                        .settings
-                                        .postprocess
-                                        .newline_before_comment,
-                                    ..Default::default()
-                                },
-                                &mut acc,
-                            )
-                            .unwrap();
-                            acc
-                        };
-                        prompt_download(filepath, gcode.as_bytes());
-                    }
-                    _multiple => {
-                        zipped_files += 1;
-                        zip.start_file(filepath.to_string_lossy(), opts).unwrap();
-
-                        format_gcode_io(
-                            &program,
-                            FormatOptions {
-                                checksums: app_store.settings.postprocess.checksums,
-                                line_numbers: app_store.settings.postprocess.line_numbers,
-                                newline_before_comment: app_store
-                                    .settings
-                                    .postprocess
-                                    .newline_before_comment,
-                                ..Default::default()
-                            },
-                            &mut zip,
-                        )
-                        .unwrap();
-                    }
+                if split && outputs.is_empty() {
+                    empty_messages.push(format!(
+                        "{}: nothing to draw. Try \"Draw outlines of filled shapes\".",
+                        svg.filename
+                    ));
                 }
+                files.extend(outputs);
             }
 
+            let mut messages = vec![];
             if !bed_messages.is_empty() {
-                let message = format!(
+                messages.push(format!(
                     "The drawing does not fit on the machine's bed.\n\n{}\n\nAdjust the bed size, origin, or fit to area in Settings.",
                     bed_messages.join("\n\n")
-                );
-                if let Some(window) = web_sys::window() {
-                    let _ = window.alert_with_message(&message);
-                }
+                ));
+            }
+            messages.extend(empty_messages);
+            if !messages.is_empty()
+                && let Some(window) = web_sys::window()
+            {
+                let _ = window.alert_with_message(&messages.join("\n\n"));
             }
 
-            if app_store.svgs.len() > 1 && zipped_files > 0 {
-                zip.set_comment(format!(
-                    "Created with svg2gcode: https://sameer.github.io/svg2gcode/\n{}",
-                    env!("CARGO_PKG_DESCRIPTION")
-                ))
-                .expect("can set comment");
-                let output = zip.finish().unwrap();
-                let date = Date::new_0().to_iso_string();
-                prompt_download(
-                    format!("svg2gcode_bulk_download_{date}.zip"),
-                    output.get_ref(),
-                );
+            match files.as_slice() {
+                [] => {}
+                [(path, gcode)] if !split => prompt_download(path, gcode.as_bytes()),
+                files => {
+                    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+                    let opts =
+                        SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+                    if app_store.svgs.len() > 1 {
+                        zip.add_directory("svg2gcode_output", opts).unwrap();
+                    }
+                    for (path, gcode) in files {
+                        zip.start_file(path.to_string_lossy(), opts).unwrap();
+                        zip.write_all(gcode.as_bytes()).unwrap();
+                    }
+                    zip.set_comment(format!(
+                        "Created with svg2gcode: https://sameer.github.io/svg2gcode/\n{}",
+                        env!("CARGO_PKG_DESCRIPTION")
+                    ))
+                    .expect("can set comment");
+                    let output = zip.finish().unwrap();
+                    let name = if app_store.svgs.len() == 1 {
+                        let stem = Path::new(app_store.svgs[0].filename.as_str())
+                            .file_stem()
+                            .map_or_else(|| "output".into(), |s| s.to_string_lossy());
+                        format!("{stem}_by_color.zip")
+                    } else {
+                        format!(
+                            "svg2gcode_bulk_download_{}.zip",
+                            Date::new_0().to_iso_string()
+                        )
+                    };
+                    prompt_download(name, output.get_ref());
+                }
             }
 
             generating_setter.set(false);
@@ -268,7 +291,13 @@ fn app() -> Html {
                             .ok()
                             .map_or_default(|doc| {
                                 let options = ConversionOptions { dimensions: svg.dimensions };
-                                svg_to_turtle(&doc, &app_store.settings.conversion.inner, options, SvgPreviewTurtle::default(), CoordinateSystem::YUp).into_preview()
+                                let config = &app_store.settings.conversion.inner;
+                                let turtle = if config.split_by_color {
+                                    SvgPreviewTurtle::with_color_layers(ColorLayers::from_config(config))
+                                } else {
+                                    SvgPreviewTurtle::default()
+                                };
+                                svg_to_turtle(&doc, config, options, turtle, CoordinateSystem::YUp).into_preview()
                             });
                             let preview_svg_base64 = base64::engine::general_purpose::STANDARD_NO_PAD.encode(preview_svg.as_bytes());
                             let open_preview = {
