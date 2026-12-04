@@ -29,7 +29,7 @@ pub use self::{
     color::{BLACK, ColorLayers, Layer, LayerKey, LayerSplittingTurtle, Rgb, parse_color_list},
     dpi::DpiConvertingTurtle,
     preprocess::PreprocessTurtle,
-    svg_preview::SvgPreviewTurtle,
+    svg_preview::{LayerPreview, SvgPreviewTurtle, svg_to_layer_previews},
 };
 
 /// The coordinate system expected by a [`Turtle`] implementation.

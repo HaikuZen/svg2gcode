@@ -105,7 +105,7 @@ pub fn color_layers_help() -> Html {
                 <li>{"A path's color is its stroke color, or its fill color when \"Draw outlines of filled shapes\" is ticked. Paths with a gradient or pattern go into an \"other\" file."}</li>
                 <li>{"Files are ordered from the lightest color to the darkest. Plotting in that order keeps dark ink from smudging into light ink."}</li>
                 <li>{"All files share the same position, scale and origin, so the colors line up on paper. Keep the paper still between pens."}</li>
-                <li>{"The preview shows each path in the color of its pen."}</li>
+                <li>{"The toolpath preview shows each path in the color of its pen. Below it, each file has its own preview, numbered in plotting order and framed like the whole drawing; click one to open it full size. Very light pens are shown on a dark background."}</li>
             </ul>
             <p><strong>{"Pen colors"}</strong></p>
             <ul>

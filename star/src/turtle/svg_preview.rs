@@ -14,7 +14,7 @@ use super::{
 ///
 /// Coordinates arrive in GCode space (Y-flipped, mm). The viewBox is derived
 /// from the accumulated bounding box, so the image is self-consistent.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SvgPreviewTurtle {
     tool_on_paths: String,
     rapid_paths: String,
@@ -46,9 +46,40 @@ impl SvgPreviewTurtle {
         self.add_box(Box2D { min: p, max: p });
     }
 
+    /// Bounding box of everything drawn, including rapid moves, in mm.
+    pub fn bounding_box(&self) -> Option<Box2D<f64>> {
+        self.bounding_box
+    }
+
+    /// Combines previews of separate layers (see [`crate::turtle::LayerSplittingTurtle`]) into one.
+    pub fn combine(previews: impl IntoIterator<Item = Self>) -> Self {
+        previews
+            .into_iter()
+            .fold(Self::default(), |mut combined, preview| {
+                combined.tool_on_paths.push_str(&preview.tool_on_paths);
+                combined.rapid_paths.push_str(&preview.rapid_paths);
+                if let Some(bb) = preview.bounding_box {
+                    combined.add_box(bb);
+                }
+                combined.current_pos = preview.current_pos;
+                combined
+            })
+    }
+
     pub fn into_preview(self) -> String {
+        self.into_preview_within(None, None)
+    }
+
+    /// Like [`Self::into_preview`], but showing the area `bounds` (in mm) instead of only what this
+    /// preview draws, so previews of separate layers line up. `background` fills the area, e.g. to
+    /// make a light pen color visible.
+    pub fn into_preview_within(
+        self,
+        bounds: Option<Box2D<f64>>,
+        background: Option<&str>,
+    ) -> String {
         const PADDING: f64 = 2.0;
-        match self.bounding_box {
+        match bounds.or(self.bounding_box) {
             None => {
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"></svg>\n".to_string()
             }
@@ -58,8 +89,13 @@ impl SvgPreviewTurtle {
                 let vb_w = (bb.max.x - bb.min.x + 2.0 * PADDING).max(1.0);
                 let vb_h = (bb.max.y - bb.min.y + 2.0 * PADDING).max(1.0);
                 let flip_ty = -(bb.min.y + bb.max.y);
+                let background = background.map_or_else(String::new, |fill| {
+                    format!(
+                        "<rect x=\"{vb_x}\" y=\"{vb_y}\" width=\"{vb_w}\" height=\"{vb_h}\" fill=\"{fill}\"/>\n"
+                    )
+                });
                 format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vb_x} {vb_y} {vb_w} {vb_h}\">\n<g transform=\"scale(1,-1) translate(0,{flip_ty})\">\n{}{}</g>\n</svg>\n",
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vb_x} {vb_y} {vb_w} {vb_h}\">\n{background}<g transform=\"scale(1,-1) translate(0,{flip_ty})\">\n{}{}</g>\n</svg>\n",
                     self.rapid_paths, self.tool_on_paths,
                 )
             }
@@ -154,6 +190,71 @@ impl Turtle for SvgPreviewTurtle {
     }
 }
 
+/// Background behind a layer preview whose pen is too light to see on white.
+const DARK_BACKGROUND: &str = "#3b4351";
+/// Pen colors lighter than this (CIE L*) get [`DARK_BACKGROUND`].
+const LIGHT_PEN: f64 = 85.;
+
+/// Toolpath preview of one color layer, from [`svg_to_layer_previews`].
+#[derive(Debug, Clone)]
+pub struct LayerPreview {
+    pub key: super::LayerKey,
+    /// SVG document, showing the same area as the other layers so they line up.
+    pub svg: String,
+    /// The source colors drawn on this layer.
+    pub source_colors: Vec<super::Rgb>,
+    /// Number of paths drawn on this layer.
+    pub paths: usize,
+}
+
+/// Toolpath previews for [`crate::lower::ConversionConfig::split_by_color`]: the whole drawing in
+/// pen colors, and each layer on its own, in plotting order. Converts the drawing only once.
+pub fn svg_to_layer_previews(
+    doc: &roxmltree::Document,
+    config: &crate::lower::ConversionConfig,
+    options: crate::lower::ConversionOptions,
+) -> (String, Vec<LayerPreview>) {
+    let color_layers = ColorLayers {
+        split: true,
+        ..ColorLayers::from_config(config)
+    };
+    let config = crate::lower::ConversionConfig {
+        split_by_color: true,
+        ..config.clone()
+    };
+    let splitter = super::LayerSplittingTurtle::new(color_layers.clone(), |_: &super::LayerKey| {
+        SvgPreviewTurtle::with_color_layers(color_layers.clone())
+    });
+    let layers = crate::lower::svg_to_turtle(
+        doc,
+        &config,
+        options,
+        splitter,
+        super::CoordinateSystem::YUp,
+    )
+    .into_layers();
+
+    let combined = SvgPreviewTurtle::combine(layers.iter().map(|layer| layer.turtle.clone()));
+    let bounds = combined.bounding_box();
+    let previews = layers
+        .into_iter()
+        .map(|layer| {
+            let background = layer
+                .key
+                .color()
+                .filter(|color| color.lightness() > LIGHT_PEN)
+                .map(|_| DARK_BACKGROUND);
+            LayerPreview {
+                key: layer.key,
+                svg: layer.turtle.into_preview_within(bounds, background),
+                source_colors: layer.source_colors.into_iter().collect(),
+                paths: layer.strokes,
+            }
+        })
+        .collect();
+    (combined.into_preview(), previews)
+}
+
 #[cfg(test)]
 mod tests {
     use lyon_geom::{LineSegment, point};
@@ -192,5 +293,37 @@ mod tests {
         let mut plain = SvgPreviewTurtle::default();
         plain.stroke(line(Some(Rgb(220, 30, 10))));
         assert!(plain.into_preview().contains("stroke=\"red\""));
+    }
+
+    #[test]
+    fn layer_previews_share_one_area_in_plot_order() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+            <path d="M 10,10 H 30" stroke="black"/>
+            <path d="M 50,50 H 90" stroke="#ffff00"/>
+            <path d="M 10,90 H 20" stroke="white"/>
+        </svg>"##;
+        let doc = roxmltree::Document::parse(svg).unwrap();
+        let config = crate::lower::ConversionConfig {
+            skip_colors: vec![Rgb(255, 255, 255)],
+            ..Default::default()
+        };
+        let (combined, layers) =
+            svg_to_layer_previews(&doc, &config, crate::lower::ConversionOptions::default());
+
+        // White is skipped; yellow (lighter) comes before black.
+        let keys: Vec<_> = layers.iter().map(|layer| layer.key.name()).collect();
+        assert_eq!(keys, ["ffff00", "000000"]);
+        assert!(layers.iter().all(|layer| layer.paths == 1));
+
+        // Every layer shows the whole drawing's area, so they line up.
+        let view_box = |svg: &str| svg.split('"').nth(3).unwrap().to_owned();
+        assert_eq!(view_box(&layers[0].svg), view_box(&combined));
+        assert_eq!(view_box(&layers[1].svg), view_box(&combined));
+
+        // The light pen gets a dark background, and each layer draws only its own color.
+        assert!(layers[0].svg.contains(DARK_BACKGROUND));
+        assert!(!layers[1].svg.contains(DARK_BACKGROUND));
+        assert!(layers[0].svg.contains("#ffff00") && !layers[0].svg.contains("#000000\" fill"));
+        assert!(combined.contains("#ffff00") && combined.contains("#000000"));
     }
 }
