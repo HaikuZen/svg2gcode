@@ -26,11 +26,11 @@ mod help;
 mod inputs;
 
 use editors::{BeginSequenceInput, EndSequenceInput, ToolOffSequenceInput, ToolOnSequenceInput};
-use help::{CleanupHelp, SelectorFilterHelp};
+use help::{CleanupHelp, ColorLayersHelp, SelectorFilterHelp};
 use inputs::{
     BedHeightInput, BedWidthInput, DpiInput, FeedrateInput, FitAreaHeightInput, FitAreaWidthInput,
-    MinShapeSizeInput, OriginXInput, OriginYInput, SelectorFilterInput, SimplifyInput,
-    ToleranceInput,
+    MinShapeSizeInput, OriginXInput, OriginYInput, PenPaletteInput, SelectorFilterInput,
+    SimplifyInput, SkipColorsInput, ToleranceInput,
 };
 
 #[function_component(SettingsForm)]
@@ -69,6 +69,9 @@ pub fn settings_form() -> Html {
             .is_some_and(Result::is_err)
         || [&form_state.min_shape_size, &form_state.simplify]
             .iter()
+            .any(|opt| opt.as_ref().is_some_and(Result::is_err))
+        || [&form_state.pen_palette, &form_state.skip_colors]
+            .iter()
             .any(|opt| opt.as_ref().is_some_and(Result::is_err));
 
     let close_ref = use_node_ref();
@@ -85,6 +88,10 @@ pub fn settings_form() -> Html {
         form_dispatch.reduce_mut_callback_with(|form, event: Event| {
             form.optimize_path_order = event.target_unchecked_into::<HtmlInputElement>().checked();
         });
+
+    let on_split_by_color_change = form_dispatch.reduce_mut_callback_with(|form, event: Event| {
+        form.split_by_color = event.target_unchecked_into::<HtmlInputElement>().checked();
+    });
 
     let on_fill_as_outline_change = form_dispatch.reduce_mut_callback_with(|form, event: Event| {
         form.fill_as_outline = event.target_unchecked_into::<HtmlInputElement>().checked();
@@ -238,6 +245,25 @@ pub fn settings_form() -> Html {
                     </div>
                     <div class="column col-12">
                         <CleanupHelp/>
+                    </div>
+                    <div class="column col-12">
+                        <FormGroup>
+                            <Checkbox
+                                label="Split output by color"
+                                desc="Generate one G-Code file per color or pen, downloaded together as a zip"
+                                checked={form_state.split_by_color}
+                                onchange={on_split_by_color_change}
+                            />
+                        </FormGroup>
+                    </div>
+                    <div class="column col-6 col-sm-12">
+                        <PenPaletteInput/>
+                    </div>
+                    <div class="column col-6 col-sm-12">
+                        <SkipColorsInput/>
+                    </div>
+                    <div class="column col-12">
+                        <ColorLayersHelp/>
                     </div>
                     <div class="column col-12">
                         <ToolOnSequenceInput/>

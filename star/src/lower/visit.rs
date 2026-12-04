@@ -18,7 +18,7 @@ use crate::{
         },
         node_name,
     },
-    turtle::{Turtle, elements::FillRule},
+    turtle::{BLACK, Rgb, Turtle, elements::FillRule},
 };
 
 const LINE_TAG_NAME: &str = "line";
@@ -182,6 +182,29 @@ pub fn depth_first_visit<'a, 'input, V: XmlVisitor<'a, 'input>>(
     }
 }
 
+impl<'a, 'input, T: Turtle> ConversionVisitor<'a, 'input, T> {
+    /// The plain color of a `fill` or `stroke` value, used to split output into layers.
+    ///
+    /// A missing value is black (the SVG default fill). `currentColor` resolves the inherited
+    /// `color` property. Gradients, patterns and other paints have no plain color.
+    fn paint_color(&self, node: Node<'a, 'input>, paint: Option<&str>) -> Option<Rgb> {
+        let Some(paint) = paint else {
+            return Some(BLACK);
+        };
+        match svgtypes::Paint::from_str(paint) {
+            Ok(svgtypes::Paint::Color(color)) => Some(color.into()),
+            Ok(svgtypes::Paint::CurrentColor) => calculate_presentation_attr(
+                node,
+                "color",
+                self.css_rules,
+                self.use_state.as_slice(),
+            )
+            .map_or(Some(BLACK), |color| color.parse().ok()),
+            _ => None,
+        }
+    }
+}
+
 impl<'a, 'input, T: Turtle> XmlVisitor<'a, 'input> for ConversionVisitor<'a, 'input, T> {
     fn visiting_mut(&mut self) -> &mut Vec<roxmltree::NodeId> {
         &mut self.visiting
@@ -305,6 +328,18 @@ impl<'a, 'input, T: Turtle> XmlVisitor<'a, 'input> for ConversionVisitor<'a, 'in
 
         if has_stroke_attr || outline_fill {
             self.comment();
+            let paint = if has_stroke_attr {
+                calculate_presentation_attr(
+                    node,
+                    "stroke",
+                    self.css_rules,
+                    self.use_state.as_slice(),
+                )
+            } else {
+                fill_attr
+            };
+            let color = self.paint_color(node, paint);
+            self.terrarium.set_color(color);
             self.terrarium.apply_path(segments.iter().copied());
         }
         if has_fill_attr && !node.has_tag_name(LINE_TAG_NAME) {

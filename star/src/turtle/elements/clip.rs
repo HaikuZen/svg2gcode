@@ -58,11 +58,16 @@ impl ClipStack {
         for active in &self.stack {
             let mut next = Vec::new();
             for stroke in current {
+                let color = stroke.color();
                 let mut clipped_cmds = Vec::new();
                 for cmd in stroke.into_commands() {
                     Self::clip_draw_command(active, cmd, &mut clipped_cmds);
                 }
-                next.extend(group_commands_into_strokes(clipped_cmds));
+                next.extend(
+                    group_commands_into_strokes(clipped_cmds)
+                        .into_iter()
+                        .map(|s| s.with_color(color)),
+                );
             }
             current = next;
         }

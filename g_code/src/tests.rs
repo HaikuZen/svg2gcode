@@ -1,7 +1,7 @@
 use ::g_code::emit::{FormatOptions, Token};
 use pretty_assertions::assert_eq;
 use roxmltree::ParsingOptions;
-use svg2star::lower::ConversionConfig;
+use svg2star::{lower::ConversionConfig, turtle::Rgb};
 use svgtypes::{Length, LengthUnit};
 
 use super::*;
@@ -378,5 +378,145 @@ fn fill_as_outline_matches_stroked_equivalent() {
     assert_close(
         default,
         convert_with(only_circle, ConversionConfig::default()),
+    );
+}
+
+const COLOR_LAYERS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+    <defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+    <path d="M 10,10 H 30" stroke="red"/>
+    <g style="stroke: #0000ff"><path d="M 50,50 H 90"/></g>
+    <rect x="60" y="10" width="20" height="20"/>
+    <path d="M 10,80 H 40" stroke="url(#g)" fill="none"/>
+</svg>"#;
+
+fn layers_with(inner: ConversionConfig) -> Vec<GCodeLayer<'static>> {
+    let document = roxmltree::Document::parse(COLOR_LAYERS_SVG).unwrap();
+    let machine = Machine::new(SupportedFunctionality::default(), None, None, None, None);
+    let gcode_config = GCodeConfig {
+        inner,
+        ..GCodeConfig::default()
+    };
+    svg_to_gcode_layers(
+        &document,
+        &gcode_config,
+        ConversionOptions::default(),
+        machine,
+    )
+}
+
+fn layer_summary(layers: &[GCodeLayer<'_>]) -> Vec<(String, usize)> {
+    layers
+        .iter()
+        .map(|layer| (layer.key.name(), layer.paths))
+        .collect()
+}
+
+#[test]
+fn split_by_color_gives_one_layer_per_color_in_plot_order() {
+    let layers = layers_with(ConversionConfig {
+        fill_as_outline: true,
+        ..ConversionConfig::default()
+    });
+    // Lightest first (red, then blue, then black), paths without a plain color last.
+    assert_eq!(
+        layer_summary(&layers),
+        vec![
+            ("ff0000".to_owned(), 1),
+            ("0000ff".to_owned(), 1),
+            ("000000".to_owned(), 1),
+            ("other".to_owned(), 1),
+        ]
+    );
+    // Each layer is a complete program.
+    for layer in &layers {
+        let mut code = String::new();
+        ::g_code::emit::format_gcode_fmt(layer.program.iter(), FormatOptions::default(), &mut code)
+            .unwrap();
+        assert!(code.starts_with("G21"), "{code}");
+    }
+}
+
+#[test]
+fn split_layers_line_up_with_fit_to_area() {
+    let config = ConversionConfig {
+        fill_as_outline: true,
+        fit_to_area: [Some(200.), None],
+        ..ConversionConfig::default()
+    };
+    let layers = layers_with(config.clone());
+
+    // Same overall placement as converting without splitting.
+    let document = roxmltree::Document::parse(COLOR_LAYERS_SVG).unwrap();
+    let machine = Machine::new(SupportedFunctionality::default(), None, None, None, None);
+    let (_, whole) = svg_to_gcode_with_bounds(
+        &document,
+        &GCodeConfig {
+            inner: config,
+            ..GCodeConfig::default()
+        },
+        ConversionOptions::default(),
+        machine,
+    );
+    let combined = layers_bounds(&layers).unwrap();
+    let whole = whole.unwrap();
+    assert!(
+        (combined.min - whole.min).length() < 1e-9 && (combined.max - whole.max).length() < 1e-9
+    );
+
+    // The drawing spans x 10..90 (80 units), scaled 2.5x to 200 mm. Each layer keeps its place
+    // in the whole drawing instead of being scaled to fit on its own.
+    let x_range = |name: &str| {
+        let layer = layers.iter().find(|l| l.key.name() == name).unwrap();
+        let b = layer.bounds.unwrap();
+        ((b.min.x * 1e6).round() / 1e6, (b.max.x * 1e6).round() / 1e6)
+    };
+    assert_eq!(x_range("ff0000"), (0., 50.));
+    assert_eq!(x_range("0000ff"), (100., 200.));
+    assert_eq!(x_range("000000"), (125., 175.));
+}
+
+#[test]
+fn pen_palette_groups_colors_and_skip_colors_drop_them() {
+    let palette = ConversionConfig {
+        fill_as_outline: true,
+        pen_palette: vec![Rgb(0, 0, 0), Rgb(0xe0, 0, 0)],
+        ..ConversionConfig::default()
+    };
+    // Blue is nearer black than red, so it shares the black pen.
+    assert_eq!(
+        layer_summary(&layers_with(palette.clone())),
+        vec![
+            ("pen2-e00000".to_owned(), 1),
+            ("pen1-000000".to_owned(), 2),
+            ("other".to_owned(), 1),
+        ]
+    );
+    // Path optimization groups by layer too.
+    assert_eq!(
+        layer_summary(&layers_with(ConversionConfig {
+            optimize_path_order: true,
+            ..palette.clone()
+        })),
+        layer_summary(&layers_with(palette.clone()))
+    );
+    // A skip color nearer than any pen drops the color entirely.
+    assert_eq!(
+        layer_summary(&layers_with(ConversionConfig {
+            skip_colors: vec![Rgb(0, 0, 0xff)],
+            ..palette
+        })),
+        vec![
+            ("pen2-e00000".to_owned(), 1),
+            ("pen1-000000".to_owned(), 1),
+            ("other".to_owned(), 1),
+        ]
+    );
+    // Without a palette, skipping is exact.
+    assert_eq!(
+        layer_summary(&layers_with(ConversionConfig {
+            skip_colors: vec![Rgb(0xff, 0, 0)],
+            ..ConversionConfig::default()
+        })),
+        vec![("0000ff".to_owned(), 1), ("other".to_owned(), 1)]
     );
 }

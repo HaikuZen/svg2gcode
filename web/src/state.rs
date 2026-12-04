@@ -32,6 +32,11 @@ pub struct FormState {
     pub selector_filter: Option<Result<String, String>>,
     pub min_shape_size: Option<Result<f64, ParseFloatError>>,
     pub simplify: Option<Result<f64, ParseFloatError>>,
+    pub split_by_color: bool,
+    /// Comma separated colors, as typed
+    pub pen_palette: Option<Result<String, String>>,
+    /// Comma separated colors, as typed
+    pub skip_colors: Option<Result<String, String>>,
     pub bed_size: [Option<Result<f64, ParseFloatError>>; 2],
     pub bed_check_warn_only: bool,
 }
@@ -51,6 +56,8 @@ pub enum FormStateConversionError {
     GCode(String),
     #[error("{0}")]
     Selector(String),
+    #[error("{0}")]
+    Colors(String),
 }
 
 impl TryInto<Settings> for &FormState {
@@ -84,6 +91,9 @@ impl TryInto<Settings> for &FormState {
                     fill_as_outline: self.fill_as_outline,
                     min_shape_size: self.min_shape_size.clone().transpose()?,
                     simplify: self.simplify.clone().transpose()?,
+                    split_by_color: self.split_by_color,
+                    pen_palette: parse_colors(self.pen_palette.as_ref())?,
+                    skip_colors: parse_colors(self.skip_colors.as_ref())?,
                 },
                 tolerance: self.tolerance.clone()?,
                 feedrate: self.feedrate.clone()?,
@@ -132,6 +142,28 @@ impl TryInto<Settings> for &FormState {
     }
 }
 
+fn parse_colors(
+    colors: Option<&Result<String, String>>,
+) -> Result<Vec<svg2gcode::Rgb>, FormStateConversionError> {
+    match colors {
+        None => Ok(vec![]),
+        Some(Ok(colors)) => {
+            svg2gcode::parse_color_list(colors).map_err(FormStateConversionError::Colors)
+        }
+        Some(Err(err)) => Err(FormStateConversionError::Colors(err.clone())),
+    }
+}
+
+fn format_colors(colors: &[svg2gcode::Rgb]) -> Option<Result<String, String>> {
+    (!colors.is_empty()).then(|| {
+        Ok(colors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "))
+    })
+}
+
 impl From<&Settings> for FormState {
     fn from(settings: &Settings) -> Self {
         Self {
@@ -167,6 +199,9 @@ impl From<&Settings> for FormState {
             selector_filter: settings.conversion.inner.selector_filter.clone().map(Ok),
             min_shape_size: settings.conversion.inner.min_shape_size.map(Ok),
             simplify: settings.conversion.inner.simplify.map(Ok),
+            split_by_color: settings.conversion.inner.split_by_color,
+            pen_palette: format_colors(&settings.conversion.inner.pen_palette),
+            skip_colors: format_colors(&settings.conversion.inner.skip_colors),
             bed_size: [
                 settings.machine.bed_size[0].map(Ok),
                 settings.machine.bed_size[1].map(Ok),
