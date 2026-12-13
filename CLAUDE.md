@@ -9,7 +9,7 @@ This repo is a fork of [sameer/svg2gcode](https://github.com/sameer/svg2gcode). 
 | `origin` | HaikuZen/svg2gcode | The fork. Pushing to `main` deploys the web app (`web-deploy.yml`). |
 | `upstream` | sameer/svg2gcode | Base for upstream PR branches. Keep this remote. |
 
-- **Fork `main`:** gets features through PRs on the fork (merged: #1, #2, #3).
+- **Fork `main`:** gets features through PRs on the fork (merged: #1, #2, #3, and #4, the sync with sameer).
 - **Upstream PR branches:** start each one from `upstream/main`, never from fork `main`. Fork `main` contains fork-only features and this file.
 - **Sync with sameer** by merging `upstream/main` into a branch from fork `main`. Run the checks, then open a PR into fork `main`. Don't rebase fork `main`. Last synced 2026-12-13, at `efb6794`.
 - **Keep a branch until its upstream PR is merged or closed.** sameer squash-merges, so git won't recognise a merged branch as merged. Before deleting one, compare its files with `upstream/main`.
@@ -20,7 +20,7 @@ This repo is a fork of [sameer/svg2gcode](https://github.com/sameer/svg2gcode). 
 |---|---|---|
 | [#165](https://github.com/sameer/svg2gcode/pull/165) CI: fall back to an earlier nightly | `ci-nightly-fallback` (deleted) | Merged 2026-12-11 |
 | [#166](https://github.com/sameer/svg2gcode/pull/166) Fit to area and bed-size check | `fit-to-area-and-bed-check` | Open, no review yet. 2 commits behind `upstream/main`, still merges cleanly. |
-| [#167](https://github.com/sameer/svg2gcode/pull/167) Traced-image cleanup | `traced-image-cleanup` | Closed 2026-12-13 after review. The selector part moved to #174. |
+| [#167](https://github.com/sameer/svg2gcode/pull/167) Traced-image cleanup | `traced-image-cleanup` (deleted) | Closed 2026-12-13 after review. The selector part moved to #174. |
 | [#174](https://github.com/sameer/svg2gcode/pull/174) Selector filter field and help in the web settings | `selector-filter-web` | Opened 2026-12-13, as sameer asked in #167. |
 
 When an upstream PR changes state, update this table.
