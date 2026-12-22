@@ -11,7 +11,7 @@ This repo is a fork of [sameer/svg2gcode](https://github.com/sameer/svg2gcode). 
 
 - **Fork `main`:** gets features through PRs on the fork (merged: #1, #2, #3, and #4, the sync with sameer).
 - **Upstream PR branches:** start each one from `upstream/main`, never from fork `main`. Fork `main` contains fork-only features and this file.
-- **Sync with sameer** by merging `upstream/main` into a branch from fork `main`. Run the checks, then open a PR into fork `main`. Don't rebase fork `main`. Last synced 2026-12-13, at `efb6794`.
+- **Sync with sameer** by merging `upstream/main` into a branch from fork `main`. Run the checks, then open a PR into fork `main`. Don't rebase fork `main`. Last synced 2026-12-22, at `d63cde6`. sameer squash-merges, so changes from this fork (such as #174) come back as different commits and conflict with the fork's originals: take the fork's side when it is a superset.
 - **Keep a branch until its upstream PR is merged or closed.** sameer squash-merges, so git won't recognise a merged branch as merged. Before deleting one, compare its files with `upstream/main`.
 
 ## Upstream PRs to sameer
@@ -19,9 +19,9 @@ This repo is a fork of [sameer/svg2gcode](https://github.com/sameer/svg2gcode). 
 | PR | Branch | Status |
 |---|---|---|
 | [#165](https://github.com/sameer/svg2gcode/pull/165) CI: fall back to an earlier nightly | `ci-nightly-fallback` (deleted) | Merged 2026-12-11 |
-| [#166](https://github.com/sameer/svg2gcode/pull/166) Fit to area and bed-size check | `fit-to-area-and-bed-check` | Open, no review yet. 2 commits behind `upstream/main`, still merges cleanly. |
+| [#166](https://github.com/sameer/svg2gcode/pull/166) Fit to area and bed-size check | `fit-to-area-and-bed-check` | Open since 2026-11-29, no review yet. Rebased onto `d63cde6` on 2026-12-22. |
 | [#167](https://github.com/sameer/svg2gcode/pull/167) Traced-image cleanup | `traced-image-cleanup` (deleted) | Closed 2026-12-13 after review. The selector part moved to #174. |
-| [#174](https://github.com/sameer/svg2gcode/pull/174) Selector filter field and help in the web settings | `selector-filter-web` | Opened 2026-12-13, as sameer asked in #167. |
+| [#174](https://github.com/sameer/svg2gcode/pull/174) Selector filter field and help in the web settings | `selector-filter-web` | Merged 2026-12-13 ("Looks good, thanks!"). |
 
 When an upstream PR changes state, update this table.
 
@@ -44,12 +44,16 @@ CI (`workspace.yml`) runs lint with a nightly toolchain, because `rustfmt.toml` 
 
 ```bash
 cargo +nightly fmt --all --check
-# clippy with -D warnings for each feature combination of svg2star and svg2gcode (none, serde, image, serde+image), plus the cli and web crates
+# clippy with -D warnings for each feature combination of svg2star and svg2gcode (none, serde, image, serde+image), plus svg2gcode-cli, svg2gcode-web and svg2epilog
 cargo +nightly clippy -p svg2star --no-default-features --tests -- -D warnings
 cargo +nightly clippy -p svg2gcode-web --tests -- -D warnings
 cargo test --workspace
 cargo build -p svg2gcode-web --target wasm32-unknown-unknown
 ```
+
+sameer's workspace `Cargo.toml` denies `clippy::indexing_slicing` (including in tests): use `get`, `first`, iterators or slice patterns instead of `[i]`.
+
+The `epilog` crate (package `svg2epilog`, Epilog laser backend) builds `ConversionConfig` literals in its tests; new settings need `..Default::default()` there.
 
 `trunk` and the Spectre submodule aren't installed locally, so the full web bundle is only built in CI.
 
