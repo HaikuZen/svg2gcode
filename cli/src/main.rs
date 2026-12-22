@@ -185,14 +185,14 @@ impl From<BedCheckArg> for BedCheck {
 /// Parses "width,height" in mm, where either may be empty.
 fn parse_area(value: &str, what: &str) -> [Option<f64>; 2] {
     let mut area = [None; 2];
-    for (i, dimension) in value.split(',').take(2).enumerate() {
+    for (slot, dimension) in area.iter_mut().zip(value.split(',')) {
         let dimension = dimension.trim();
         if !dimension.is_empty() {
             let dimension = dimension
                 .parse::<f64>()
                 .unwrap_or_else(|_| panic!("could not parse {what} dimension"));
             assert!(dimension > 0., "{what} dimensions must be positive");
-            area[i] = Some(dimension);
+            *slot = Some(dimension);
         }
     }
     area

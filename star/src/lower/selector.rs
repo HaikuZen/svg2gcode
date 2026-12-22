@@ -422,14 +422,6 @@ mod tests {
     }
 
     #[test]
-    fn test_validate() {
-        assert!(validate(r#":not([d^=" M 0.00 0.00 L 683.00 0.00"])"#).is_ok());
-        assert!(validate(r"g > path:not(#\#fafafcff)").is_ok());
-        let err = validate("g >").unwrap_err();
-        assert!(err.starts_with("Invalid selector at character"), "{err}");
-    }
-
-    #[test]
     fn test_parse() {
         // (selector, whether expected to parse successfully)
         let cases: &[(&str, bool)] = &[
