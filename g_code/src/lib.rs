@@ -61,17 +61,15 @@ pub fn svg_to_gcode_with_bounds<'a, 'input: 'a>(
 }
 
 fn new_turtle<'input>(config: &GCodeConfig, machine: Machine<'input>) -> GCodeTurtle<'input> {
-    GCodeTurtle {
+    GCodeTurtle::new(
         machine,
-        tolerance: Decimal::from_f64(config.tolerance)
+        Decimal::from_f64(config.tolerance)
             .unwrap_or_default()
             .normalize(),
-        feedrate: Decimal::from_f64(config.feedrate)
+        Decimal::from_f64(config.feedrate)
             .unwrap_or_default()
             .normalize(),
-        program: vec![],
-        bounds: None,
-    }
+    )
 }
 
 /// G-code for one color layer, from [`svg_to_gcode_layers`].

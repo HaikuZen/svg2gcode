@@ -185,14 +185,14 @@ impl From<BedCheckArg> for BedCheck {
 /// Parses "width,height" in mm, where either may be empty.
 fn parse_area(value: &str, what: &str) -> [Option<f64>; 2] {
     let mut area = [None; 2];
-    for (i, dimension) in value.split(',').take(2).enumerate() {
+    for (slot, dimension) in area.iter_mut().zip(value.split(',')) {
         let dimension = dimension.trim();
         if !dimension.is_empty() {
             let dimension = dimension
                 .parse::<f64>()
                 .unwrap_or_else(|_| panic!("could not parse {what} dimension"));
             assert!(dimension > 0., "{what} dimensions must be positive");
-            area[i] = Some(dimension);
+            *slot = Some(dimension);
         }
     }
     area
@@ -242,7 +242,7 @@ fn main() -> io::Result<()> {
         }
         {
             if let Some(origin) = opt.origin {
-                for (i, dimension_origin) in origin
+                for (dimension_origin, dest) in origin
                     .split(',')
                     .map(|point| {
                         if point.is_empty() {
@@ -251,16 +251,15 @@ fn main() -> io::Result<()> {
                             point.parse::<f64>().expect("could not parse coordinate")
                         }
                     })
-                    .take(2)
-                    .enumerate()
+                    .zip(settings.conversion.inner.origin.iter_mut())
                 {
-                    settings.conversion.inner.origin[i] = Some(dimension_origin);
+                    *dest = Some(dimension_origin);
                 }
             }
         }
         {
             if let Some(starting_point) = opt.starting_point {
-                for (i, dimension_starting_point) in starting_point
+                for (dimension_starting_point, dest) in starting_point
                     .split(',')
                     .map(|point| {
                         if point.is_empty() {
@@ -269,10 +268,9 @@ fn main() -> io::Result<()> {
                             point.parse::<f64>().expect("could not parse coordinate")
                         }
                     })
-                    .take(2)
-                    .enumerate()
+                    .zip(settings.conversion.inner.starting_point.iter_mut())
                 {
-                    settings.conversion.inner.starting_point[i] = Some(dimension_starting_point);
+                    *dest = Some(dimension_starting_point);
                 }
             }
         }
@@ -386,10 +384,9 @@ fn main() -> io::Result<()> {
                             .expect("could not parse dimension")
                     }
                 })
-                .take(2)
-                .enumerate()
-                .for_each(|(i, dimension_origin)| {
-                    dimensions[i] = dimension_origin;
+                .zip(dimensions.iter_mut())
+                .for_each(|(dimension_origin, dest)| {
+                    *dest = dimension_origin;
                 });
         }
         ConversionOptions { dimensions }
@@ -454,16 +451,16 @@ fn main() -> io::Result<()> {
         let mut writer = StandardStream::stderr(ColorChoice::Auto);
         let config = codespan_reporting::term::Config::default();
 
-        for (i, (filename, gcode)) in [
+        for ((filename, gcode), snippet) in [
             ("tool_on_sequence", &settings.machine.tool_on_sequence),
             ("tool_off_sequence", &settings.machine.tool_off_sequence),
             ("begin_sequence", &settings.machine.begin_sequence),
             ("end_sequence", &settings.machine.end_sequence),
         ]
         .iter()
-        .enumerate()
+        .zip(snippets.iter())
         {
-            if let Err(err) = &snippets[i] {
+            if let Err(err) = snippet {
                 emit_to_io_write(
                     &mut writer,
                     &config,

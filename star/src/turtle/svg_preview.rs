@@ -314,16 +314,19 @@ mod tests {
         let keys: Vec<_> = layers.iter().map(|layer| layer.key.name()).collect();
         assert_eq!(keys, ["ffff00", "000000"]);
         assert!(layers.iter().all(|layer| layer.paths == 1));
+        let [light, dark] = layers.as_slice() else {
+            panic!("expected 2 layers");
+        };
 
         // Every layer shows the whole drawing's area, so they line up.
         let view_box = |svg: &str| svg.split('"').nth(3).unwrap().to_owned();
-        assert_eq!(view_box(&layers[0].svg), view_box(&combined));
-        assert_eq!(view_box(&layers[1].svg), view_box(&combined));
+        assert_eq!(view_box(&light.svg), view_box(&combined));
+        assert_eq!(view_box(&dark.svg), view_box(&combined));
 
         // The light pen gets a dark background, and each layer draws only its own color.
-        assert!(layers[0].svg.contains(DARK_BACKGROUND));
-        assert!(!layers[1].svg.contains(DARK_BACKGROUND));
-        assert!(layers[0].svg.contains("#ffff00") && !layers[0].svg.contains("#000000\" fill"));
+        assert!(light.svg.contains(DARK_BACKGROUND));
+        assert!(!dark.svg.contains(DARK_BACKGROUND));
+        assert!(light.svg.contains("#ffff00") && !light.svg.contains("#000000\" fill"));
         assert!(combined.contains("#ffff00") && combined.contains("#000000"));
     }
 }

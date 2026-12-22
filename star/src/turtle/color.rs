@@ -209,20 +209,21 @@ impl ColorLayers {
             .pens
             .iter()
             .enumerate()
-            .map(|(i, pen)| (i, color.distance(*pen)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, &pen)| (i, pen, color.distance(pen)))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
             .expect("pens is not empty");
         let nearest_skip = self
             .skip
             .iter()
             .map(|skip| color.distance(*skip))
             .min_by(f64::total_cmp);
-        if nearest_skip.is_some_and(|skip| skip < nearest_pen.1) {
+        let (index, pen, pen_distance) = nearest_pen;
+        if nearest_skip.is_some_and(|skip| skip < pen_distance) {
             None
         } else {
             Some(LayerKey::Pen {
-                number: nearest_pen.0 + 1,
-                color: self.pens[nearest_pen.0],
+                number: index + 1,
+                color: pen,
             })
         }
     }
@@ -293,9 +294,7 @@ impl<T: Turtle, F: FnMut(&LayerKey) -> T> Turtle for LayerSplittingTurtle<T, F> 
         let Some(key) = self.color_layers.assign(stroke.color()) else {
             return;
         };
-        let index = if let Some(index) = self.layers.iter().position(|l| l.key == key) {
-            index
-        } else {
+        if !self.layers.iter().any(|l| l.key == key) {
             let mut turtle = (self.make)(&key);
             turtle.begin();
             self.layers.push(Layer {
@@ -304,9 +303,10 @@ impl<T: Turtle, F: FnMut(&LayerKey) -> T> Turtle for LayerSplittingTurtle<T, F> 
                 source_colors: BTreeSet::new(),
                 strokes: 0,
             });
-            self.layers.len() - 1
+        }
+        let Some(layer) = self.layers.iter_mut().find(|l| l.key == key) else {
+            return;
         };
-        let layer = &mut self.layers[index];
         if let Some(color) = stroke.color() {
             layer.source_colors.insert(color);
         }

@@ -231,8 +231,8 @@ fn app() -> Html {
                     ))
                     .expect("can set comment");
                     let output = zip.finish().unwrap();
-                    let name = if app_store.svgs.len() == 1 {
-                        let stem = Path::new(app_store.svgs[0].filename.as_str())
+                    let name = if let [svg] = app_store.svgs.as_slice() {
+                        let stem = Path::new(svg.filename.as_str())
                             .file_stem()
                             .map_or_else(|| "output".into(), |s| s.to_string_lossy());
                         format!("{stem}_by_color.zip")

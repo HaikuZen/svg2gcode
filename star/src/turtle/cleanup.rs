@@ -95,33 +95,33 @@ pub fn simplify_stroke(stroke: &Stroke, epsilon: f64) -> Stroke {
 
     let simplified = if stroke.is_closed() && points.len() > 3 {
         // Douglas–Peucker needs distinct endpoints, so split the loop at the point farthest from the start.
-        let start = points[0];
-        let farthest = (1..points.len() - 1)
-            .max_by(|&a, &b| {
-                (points[a] - start)
+        let start = stroke.start_point();
+        let farthest = points
+            .iter()
+            .enumerate()
+            .take(points.len() - 1)
+            .skip(1)
+            .max_by(|(_, a), (_, b)| {
+                (**a - start)
                     .square_length()
-                    .total_cmp(&(points[b] - start).square_length())
+                    .total_cmp(&(**b - start).square_length())
             })
-            .unwrap();
-        let mut first = douglas_peucker(&points[..=farthest], epsilon);
-        let second = douglas_peucker(&points[farthest..], epsilon);
-        first.extend_from_slice(&second[1..]);
+            .map_or(0, |(i, _)| i);
+        let mut first = douglas_peucker(points.get(..=farthest).unwrap_or_default(), epsilon);
+        let second = douglas_peucker(points.get(farthest..).unwrap_or_default(), epsilon);
+        first.extend(second.into_iter().skip(1));
         first
     } else {
         douglas_peucker(&points, epsilon)
     };
 
     let commands = simplified
-        .windows(2)
-        .map(|pair| {
-            DrawCommand::LineTo(LineSegment {
-                from: pair[0],
-                to: pair[1],
-            })
-        })
+        .iter()
+        .zip(simplified.iter().skip(1))
+        .map(|(&from, &to)| DrawCommand::LineTo(LineSegment { from, to }))
         .collect();
     Stroke::new(
-        simplified[0],
+        simplified.first().copied().unwrap_or(stroke.start_point()),
         commands,
         stroke.comment().map(ToOwned::to_owned),
     )
@@ -134,20 +134,33 @@ fn douglas_peucker(points: &[Point<f64>], epsilon: f64) -> Vec<Point<f64>> {
         return points.to_vec();
     }
     let mut keep = vec![false; points.len()];
-    keep[0] = true;
-    keep[points.len() - 1] = true;
+    if let Some(first) = keep.first_mut() {
+        *first = true;
+    }
+    if let Some(last) = keep.last_mut() {
+        *last = true;
+    }
     let mut ranges = vec![(0, points.len() - 1)];
     while let Some((first, last)) = ranges.pop() {
-        let chord = LineSegment {
-            from: points[first],
-            to: points[last],
+        let (Some(&from), Some(&to), Some(between)) = (
+            points.get(first),
+            points.get(last),
+            points.get(first + 1..last),
+        ) else {
+            continue;
         };
-        let (index, distance) = (first + 1..last)
-            .map(|i| (i, chord.distance_to_point(points[i])))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap_or((first, 0.));
-        if distance > epsilon {
-            keep[index] = true;
+        let chord = LineSegment { from, to };
+        let farthest = between
+            .iter()
+            .enumerate()
+            .map(|(i, &point)| (first + 1 + i, chord.distance_to_point(point)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((index, distance)) = farthest
+            && distance > epsilon
+        {
+            if let Some(kept) = keep.get_mut(index) {
+                *kept = true;
+            }
             ranges.push((first, index));
             ranges.push((index, last));
         }
@@ -168,15 +181,11 @@ mod tests {
     fn polyline(points: &[(f64, f64)]) -> Stroke {
         let points: Vec<_> = points.iter().map(|&(x, y)| point(x, y)).collect();
         Stroke::new(
-            points[0],
+            *points.first().unwrap(),
             points
-                .windows(2)
-                .map(|p| {
-                    DrawCommand::LineTo(LineSegment {
-                        from: p[0],
-                        to: p[1],
-                    })
-                })
+                .iter()
+                .zip(points.iter().skip(1))
+                .map(|(&from, &to)| DrawCommand::LineTo(LineSegment { from, to }))
                 .collect(),
             None,
         )
