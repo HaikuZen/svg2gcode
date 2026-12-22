@@ -1,6 +1,6 @@
 [package]
 name = "svg2star"
-version = "0.4.1"
+version = "0.5.0"
 description = "Convert SVGs to machine commands for pen plotters, laser cutters, and more (*)."
 authors.workspace = true
 edition.workspace = true
@@ -43,4 +43,5 @@ version = "0.22"
 optional = true
 
 [dev-dependencies]
-serde_json.workspace = true
+hegeltest = "0.54.1"
+serde_json = { workspace = true, features = ["float_roundtrip"] }
