@@ -1,6 +1,6 @@
 use std::fmt;
 
-use lyon_geom::Box2D;
+use svg2star::geom::primitives::Box2D;
 
 /// Allowance for floating point noise, in millimeters.
 const EPSILON: f64 = 1e-6;
@@ -9,7 +9,7 @@ const EPSILON: f64 = 1e-6;
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutOfBounds {
     /// Bounding box of the drawing in millimeters.
-    pub bounds: Box2D<f64>,
+    pub bounds: Box2D,
     /// Bed width and height in millimeters (see [`crate::config::MachineConfig::bed_size`]).
     pub bed_size: [Option<f64>; 2],
     /// How far the drawing goes past each edge, in millimeters, as `(edge, overshoot)`.
@@ -47,7 +47,7 @@ impl std::error::Error for OutOfBounds {}
 ///
 /// An axis of `bed_size` that is `None` is not checked. Nothing drawn (`bounds` is `None`) always fits.
 pub fn check_bed_bounds(
-    bounds: Option<Box2D<f64>>,
+    bounds: Option<Box2D>,
     bed_size: [Option<f64>; 2],
 ) -> Result<(), OutOfBounds> {
     let Some(bounds) = bounds else {
@@ -84,11 +84,11 @@ pub fn check_bed_bounds(
 
 #[cfg(test)]
 mod tests {
-    use lyon_geom::point;
+    use svg2star::geom::primitives::point;
 
     use super::*;
 
-    fn bbox(min: (f64, f64), max: (f64, f64)) -> Box2D<f64> {
+    fn bbox(min: (f64, f64), max: (f64, f64)) -> Box2D {
         Box2D::new(point(min.0, min.1), point(max.0, max.1))
     }
 

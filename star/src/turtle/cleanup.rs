@@ -1,9 +1,8 @@
-use lyon_geom::{LineSegment, Point};
-
 use super::{
     ColorLayers, Turtle,
-    elements::{DrawCommand, ExactArc, Shape, Stroke},
+    elements::{DrawCommand, Shape, Stroke},
 };
+use crate::geom::{curves::LineSegment, flatten::Flatten, primitives::Point};
 
 /// Wrapper turtle that cleans up strokes (in millimeters) before passing them on.
 ///
@@ -79,18 +78,14 @@ pub fn simplify_stroke(stroke: &Stroke, epsilon: f64) -> Stroke {
     // Flatten finely enough that flattening error is small next to the simplification error.
     let flatten_tolerance = epsilon / 10.;
     let mut points = vec![stroke.start_point()];
-    let mut push = |segment: &LineSegment<f64>| points.push(segment.to);
     for command in stroke.commands() {
-        match command {
-            DrawCommand::LineTo(line) => push(line),
-            DrawCommand::Arc(arc) => arc
-                .to_exact_arc()
-                .for_each_flattened(flatten_tolerance, &mut push),
-            DrawCommand::CubicBezier(cbs) => cbs.for_each_flattened(flatten_tolerance, &mut push),
-            DrawCommand::QuadraticBezier(qbs) => {
-                qbs.for_each_flattened(flatten_tolerance, &mut push);
-            }
-        }
+        // Each flattening leaves out the start point, which is the previous command's end.
+        points.extend(match command {
+            DrawCommand::LineTo(line) => vec![line.to],
+            DrawCommand::Arc(arc) => arc.flattened(flatten_tolerance),
+            DrawCommand::CubicBezier(cbs) => cbs.flattened(flatten_tolerance),
+            DrawCommand::QuadraticBezier(qbs) => qbs.flattened(flatten_tolerance),
+        });
     }
 
     let simplified = if stroke.is_closed() && points.len() > 3 {
@@ -128,8 +123,13 @@ pub fn simplify_stroke(stroke: &Stroke, epsilon: f64) -> Stroke {
     .with_color(stroke.color())
 }
 
+/// Distance from `point` to the nearest point of the finite segment `segment`.
+fn distance_to_segment(segment: &LineSegment, point: Point) -> f64 {
+    (segment.closest_point(point) - point).length()
+}
+
 /// Keeps the endpoints and recursively keeps the point farthest from the chord while it is over `epsilon` away.
-fn douglas_peucker(points: &[Point<f64>], epsilon: f64) -> Vec<Point<f64>> {
+fn douglas_peucker(points: &[Point], epsilon: f64) -> Vec<Point> {
     if points.len() < 3 {
         return points.to_vec();
     }
@@ -153,7 +153,7 @@ fn douglas_peucker(points: &[Point<f64>], epsilon: f64) -> Vec<Point<f64>> {
         let farthest = between
             .iter()
             .enumerate()
-            .map(|(i, &point)| (first + 1 + i, chord.distance_to_point(point)))
+            .map(|(i, &point)| (first + 1 + i, distance_to_segment(&chord, point)))
             .max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((index, distance)) = farthest
             && distance > epsilon
@@ -174,9 +174,8 @@ fn douglas_peucker(points: &[Point<f64>], epsilon: f64) -> Vec<Point<f64>> {
 
 #[cfg(test)]
 mod tests {
-    use lyon_geom::{CubicBezierSegment, point};
-
     use super::*;
+    use crate::geom::{curves::CubicBezierSegment, primitives::point, traits::ParamCurve};
 
     fn polyline(points: &[(f64, f64)]) -> Stroke {
         let points: Vec<_> = points.iter().map(|&(x, y)| point(x, y)).collect();
@@ -253,7 +252,7 @@ mod tests {
                 .commands()
                 .iter()
                 .map(|c| match c {
-                    DrawCommand::LineTo(line) => line.distance_to_point(p),
+                    DrawCommand::LineTo(line) => distance_to_segment(line, p),
                     _ => unreachable!(),
                 })
                 .fold(f64::INFINITY, f64::min);

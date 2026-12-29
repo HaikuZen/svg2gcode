@@ -1,11 +1,18 @@
 use std::{borrow::Cow, fmt::Debug};
 
 use ::g_code::{command, emit::Token};
-use lyon_geom::{Box2D, LineSegment, Point, SvgArc};
 use rust_decimal::{Decimal, prelude::*};
-use svg2star::turtle::{
-    Turtle,
-    elements::{ArcOrLineSegment, DrawCommand, ExactArc, FlattenWithArcs, Shape, Stroke},
+use svg2star::{
+    geom::{
+        curves::{LineSegment, SvgArc},
+        flatten::{ArcOrLineSegment, Flatten, FlattenWithArcs},
+        primitives::{Box2D, Point},
+        traits::ParamCurve,
+    },
+    turtle::{
+        Turtle,
+        elements::{DrawCommand, Shape, Stroke},
+    },
 };
 
 use crate::machine::Machine;
@@ -18,7 +25,7 @@ pub struct GCodeTurtle<'input> {
     pub feedrate: Decimal,
     pub program: Vec<Token<'input>>,
     /// Bounding box of everything drawn with the tool on, in millimeters.
-    pub bounds: Option<Box2D<f64>>,
+    pub bounds: Option<Box2D>,
     last_position: Option<(Decimal, Decimal)>,
 }
 
@@ -41,7 +48,7 @@ impl<'input> GCodeTurtle<'input> {
         Decimal::from_f64(val).unwrap_or_default().round_dp(places)
     }
 
-    /// Tolerance passed to [`lyon_geom`] calls for line segments.
+    /// Tolerance passed to curve flattening calls for line segments.
     ///
     /// Reserves some headroom so that [`Self::round`] won't take
     /// the measurement outside of the overall tolerance bounds.
@@ -57,7 +64,7 @@ impl<'input> GCodeTurtle<'input> {
         .as_f64()
     }
 
-    /// Tolerance passed to [`lyon_geom`] calls when circular interpolation is used.
+    /// Tolerance passed to curve flattening calls when circular interpolation is used.
     ///
     /// For G2/G3 arcs, X, Y, and R are all rounded independently.
     /// The worst-case combined error is:
@@ -75,7 +82,7 @@ impl<'input> GCodeTurtle<'input> {
         .as_f64()
     }
 
-    fn push_line_to(&mut self, to: Point<f64>) {
+    fn push_line_to(&mut self, to: Point) {
         let x = self.round(to.x);
         let y = self.round(to.y);
         if self.last_position == Some((x, y)) {
@@ -92,14 +99,14 @@ impl<'input> GCodeTurtle<'input> {
         );
     }
 
-    fn push_circular_interpolation(&mut self, svg_arc: SvgArc<f64>) {
+    fn push_circular_interpolation(&mut self, svg_arc: SvgArc) {
         if svg_arc.is_straight_line() {
             self.push_line_to(svg_arc.to);
             return;
         }
 
         if svg_arc.flags.large_arc {
-            let (left, right) = svg_arc.to_exact_arc().split(0.5);
+            let (left, right) = svg_arc.to_arc().split(0.5);
             self.push_circular_interpolation(left.to_svg_arc());
             self.push_circular_interpolation(right.to_svg_arc());
             return;
@@ -189,7 +196,7 @@ impl Turtle for GCodeTurtle<'_> {
         let start = stroke.start_point();
         let stroke_bounds = stroke.bounding_box();
         self.bounds = Some(match self.bounds {
-            Some(b) => Box2D::from_points([b.min, b.max, stroke_bounds.min, stroke_bounds.max]),
+            Some(b) => b.union(&stroke_bounds),
             None => stroke_bounds,
         });
 
@@ -240,9 +247,8 @@ impl Turtle for GCodeTurtle<'_> {
                             }
                         }
                     } else {
-                        for point in svg_arc
-                            .to_exact_arc()
-                            .flattened(self.flattening_tolerance())
+                        for point in
+                            Flatten::flattened(&svg_arc.to_arc(), self.flattening_tolerance())
                         {
                             self.push_line_to(point);
                         }
@@ -255,7 +261,7 @@ impl Turtle for GCodeTurtle<'_> {
                         .circular_interpolation
                     {
                         for segment in
-                            FlattenWithArcs::<f64>::flattened(&cbs, self.arc_flattening_tolerance())
+                            FlattenWithArcs::flattened(&cbs, self.arc_flattening_tolerance())
                         {
                             match segment {
                                 ArcOrLineSegment::Arc(arc) => {
@@ -267,7 +273,7 @@ impl Turtle for GCodeTurtle<'_> {
                             }
                         }
                     } else {
-                        for point in cbs.flattened(self.flattening_tolerance()) {
+                        for point in Flatten::flattened(&cbs, self.flattening_tolerance()) {
                             self.push_line_to(point);
                         }
                     }
@@ -278,10 +284,9 @@ impl Turtle for GCodeTurtle<'_> {
                         .supported_functionality()
                         .circular_interpolation
                     {
-                        for segment in FlattenWithArcs::<f64>::flattened(
-                            &qbs.to_cubic(),
-                            self.arc_flattening_tolerance(),
-                        ) {
+                        for segment in
+                            FlattenWithArcs::flattened(&qbs, self.arc_flattening_tolerance())
+                        {
                             match segment {
                                 ArcOrLineSegment::Arc(arc) => {
                                     self.push_circular_interpolation(arc);
@@ -292,7 +297,7 @@ impl Turtle for GCodeTurtle<'_> {
                             }
                         }
                     } else {
-                        for point in qbs.flattened(self.flattening_tolerance()) {
+                        for point in Flatten::flattened(&qbs, self.flattening_tolerance()) {
                             self.push_line_to(point);
                         }
                     }

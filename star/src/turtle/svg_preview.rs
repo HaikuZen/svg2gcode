@@ -1,10 +1,13 @@
 use std::fmt::Write;
 
-use lyon_geom::{Box2D, LineSegment, Point};
-
 use super::{
     ColorLayers, Turtle,
     elements::{DrawCommand, Stroke},
+};
+use crate::geom::{
+    curves::LineSegment,
+    primitives::{Box2D, Point},
+    traits::BoundingBox,
 };
 
 /// Builds an SVG preview of the toolpath:
@@ -18,8 +21,8 @@ use super::{
 pub struct SvgPreviewTurtle {
     tool_on_paths: String,
     rapid_paths: String,
-    bounding_box: Option<Box2D<f64>>,
-    current_pos: Point<f64>,
+    bounding_box: Option<Box2D>,
+    current_pos: Point,
     color_layers: Option<ColorLayers>,
 }
 
@@ -32,22 +35,16 @@ impl SvgPreviewTurtle {
         }
     }
 
-    fn add_box(&mut self, bb: Box2D<f64>) {
-        self.bounding_box = Some(
-            self.bounding_box
-                // Box2D::union discards empty boxes
-                .map_or(bb, |existing| {
-                    Box2D::from_points([existing.min, existing.max, bb.min, bb.max])
-                }),
-        );
+    fn add_box(&mut self, bb: Box2D) {
+        self.bounding_box = Some(self.bounding_box.map_or(bb, |existing| existing.union(&bb)));
     }
 
-    fn add_point(&mut self, p: Point<f64>) {
+    fn add_point(&mut self, p: Point) {
         self.add_box(Box2D { min: p, max: p });
     }
 
     /// Bounding box of everything drawn, including rapid moves, in mm.
-    pub fn bounding_box(&self) -> Option<Box2D<f64>> {
+    pub fn bounding_box(&self) -> Option<Box2D> {
         self.bounding_box
     }
 
@@ -73,11 +70,7 @@ impl SvgPreviewTurtle {
     /// Like [`Self::into_preview`], but showing the area `bounds` (in mm) instead of only what this
     /// preview draws, so previews of separate layers line up. `background` fills the area, e.g. to
     /// make a light pen color visible.
-    pub fn into_preview_within(
-        self,
-        bounds: Option<Box2D<f64>>,
-        background: Option<&str>,
-    ) -> String {
+    pub fn into_preview_within(self, bounds: Option<Box2D>, background: Option<&str>) -> String {
         const PADDING: f64 = 2.0;
         match bounds.or(self.bounding_box) {
             None => {
@@ -257,10 +250,11 @@ pub fn svg_to_layer_previews(
 
 #[cfg(test)]
 mod tests {
-    use lyon_geom::{LineSegment, point};
-
     use super::*;
-    use crate::turtle::{BLACK, Rgb};
+    use crate::{
+        geom::{curves::LineSegment, primitives::point},
+        turtle::{BLACK, Rgb},
+    };
 
     fn line(color: Option<Rgb>) -> Stroke {
         Stroke::new(
