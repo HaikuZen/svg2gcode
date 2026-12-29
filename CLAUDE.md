@@ -9,9 +9,9 @@ This repo is a fork of [sameer/svg2gcode](https://github.com/sameer/svg2gcode). 
 | `origin` | HaikuZen/svg2gcode | The fork. Pushing to `main` deploys the web app (`web-deploy.yml`). |
 | `upstream` | sameer/svg2gcode | Base for upstream PR branches. Keep this remote. |
 
-- **Fork `main`:** gets features through PRs on the fork (merged: #1, #2, #3, and #4, the sync with sameer).
+- **Fork `main`:** gets features through PRs on the fork (merged: #1, #2, #3, and the syncs with sameer #4 and #5).
 - **Upstream PR branches:** start each one from `upstream/main`, never from fork `main`. Fork `main` contains fork-only features and this file.
-- **Sync with sameer** by merging `upstream/main` into a branch from fork `main`. Run the checks, then open a PR into fork `main`. Don't rebase fork `main`. Last synced 2026-12-22, at `d63cde6`. sameer squash-merges, so changes from this fork (such as #174) come back as different commits and conflict with the fork's originals: take the fork's side when it is a superset.
+- **Sync with sameer** by merging `upstream/main` into a branch from fork `main`. Run the checks, then open a PR into fork `main`. Don't rebase fork `main`. Last synced 2026-12-29, at `5dfa43e`. sameer squash-merges, so changes from this fork (such as #174) come back as different commits and conflict with the fork's originals: take the fork's side when it is a superset.
 - **Keep a branch until its upstream PR is merged or closed.** sameer squash-merges, so git won't recognise a merged branch as merged. Before deleting one, compare its files with `upstream/main`.
 
 ## Upstream PRs to sameer
@@ -19,7 +19,7 @@ This repo is a fork of [sameer/svg2gcode](https://github.com/sameer/svg2gcode). 
 | PR | Branch | Status |
 |---|---|---|
 | [#165](https://github.com/sameer/svg2gcode/pull/165) CI: fall back to an earlier nightly | `ci-nightly-fallback` (deleted) | Merged 2026-12-11 |
-| [#166](https://github.com/sameer/svg2gcode/pull/166) Fit to area and bed-size check | `fit-to-area-and-bed-check` | Open since 2026-11-29, no review yet. Rebased onto `d63cde6` on 2026-12-22. |
+| [#166](https://github.com/sameer/svg2gcode/pull/166) Fit to area and bed-size check | `fit-to-area-and-bed-check` | Open since 2026-11-29, no review yet. Rebased onto `5dfa43e` on 2026-12-29. |
 | [#167](https://github.com/sameer/svg2gcode/pull/167) Traced-image cleanup | `traced-image-cleanup` (deleted) | Closed 2026-12-13 after review. The selector part moved to #174. |
 | [#174](https://github.com/sameer/svg2gcode/pull/174) Selector filter field and help in the web settings | `selector-filter-web` | Merged 2026-12-13 ("Looks good, thanks!"). |
 
@@ -55,9 +55,12 @@ sameer's workspace `Cargo.toml` denies `clippy::indexing_slicing` (including in 
 
 The `epilog` crate (package `svg2epilog`, Epilog laser backend) builds `ConversionConfig` literals in its tests; new settings need `..Default::default()` there.
 
+Geometry is in-tree since sameer's #175 (December 2026): `svg2star::geom` replaces `lyon_geom` and `euclid`. `Box2D` and `Point` take no `<f64>`, `Transform2D` is `Transform`, `Box2D::from_points(first, rest)`, unions use `Box2D::union`, and curves flatten through the `Flatten` / `FlattenWithArcs` traits. sameer is still refining it (#187), so expect conflicts in `star/src/geom` users on the next sync.
+
 `trunk` and the Spectre submodule aren't installed locally, so the full web bundle is only built in CI.
 
 ## Conventions
 - **`poster-vintage.svg`:** the untracked test image in the repo root, a traced poster with 24 colours. Never commit it.
+- **`gh` default repo:** set locally to the fork (`gh repo set-default HaikuZen/svg2gcode`). Still pass `-R HaikuZen/svg2gcode` or `-R sameer/svg2gcode` explicitly: PR numbers overlap between the two repos.
 - **Commits and pushes:** only when asked. Use `--force-with-lease` when updating PR branches.
 - **Raw strings in tests:** SVG test strings containing `"#` (such as `stroke="#fff"`) need `r##"…"##`.
