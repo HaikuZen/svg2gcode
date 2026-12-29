@@ -1,6 +1,5 @@
 use std::{f64::consts, iter, ops::AddAssign};
 
-use lyon_geom::{Box2D, LineSegment, Point, Vector};
 use rstar::{
     RTree, RTreeObject,
     primitives::{GeomWithData, ObjectRef},
@@ -8,8 +7,15 @@ use rstar::{
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 
-use super::intersect::{Intersections, PARAM_EPSILON};
-use crate::turtle::elements::{DrawCommand, ExactArc, FillRule, PointLocation, Shape, Stroke};
+use super::intersect::PARAM_EPSILON;
+use crate::{
+    geom::{
+        curves::{LineSegment, SignedArea},
+        intersect::Intersections,
+        primitives::{Point, Vector},
+    },
+    turtle::elements::{DrawCommand, FillRule, PointLocation, Shape, Stroke},
+};
 
 /// Minimum padding beyond bounding box `max.x` for ray casting.
 const RAY_PADDING: f64 = 10.0;
@@ -80,14 +86,18 @@ impl Stroke {
     ///
     /// <https://en.wikipedia.org/wiki/Green%27s_theorem>
     fn signed_area(&self) -> f64 {
-        self.commands().iter().map(DrawCommand::area).sum::<f64>()
+        let origin = self.start_point();
+        self.commands()
+            .iter()
+            .map(|cmd| cmd.signed_area_relative_to(origin))
+            .sum::<f64>()
     }
 
     /// Casts a ray from `point` along `ray_dir` and returns crossings/winding.
     ///
     /// The ray starts [`VERTEX_SNAP_EPSILON`] behind `point` so points lying on any command
     /// intersect strictly inside the ray.
-    fn ray_relationship(&self, point: Point<f64>, ray_dir: Vector<f64>) -> PointRelation {
+    fn ray_relationship(&self, point: Point, ray_dir: Vector) -> PointRelation {
         let bbox = self.bounding_box();
         let max_corner_dist = [
             Point::new(bbox.min.x, bbox.min.y),
@@ -129,7 +139,7 @@ impl Stroke {
     /// Calculates the relationship with `point`, i.e. if point lies within stroke.
     ///
     /// <https://en.wikipedia.org/wiki/Point_in_polygon#Ray_casting_algorithm>
-    fn point_relationship(&self, point: Point<f64>) -> PointRelation {
+    fn point_relationship(&self, point: Point) -> PointRelation {
         let bbox = self
             .bounding_box()
             .inflate(VERTEX_SNAP_EPSILON, VERTEX_SNAP_EPSILON);
@@ -141,103 +151,24 @@ impl Stroke {
     }
 
     /// Checks if this stroke contains `point` under the given [`FillRule`].
-    fn contains_point(&self, point: Point<f64>, rule: FillRule) -> PointLocation {
+    fn contains_point(&self, point: Point, rule: FillRule) -> PointLocation {
         self.point_relationship(point).location(rule)
     }
 }
 
-impl DrawCommand {
-    /// Signed area under this command.
-    ///
-    /// The formula for lines and beziers is derived from kurbo's [`ParamCurveArea`]
-    /// implementations. Elliptical arc is derived from Green's theorem on the rotated ellipse.
-    ///
-    /// [`ParamCurveArea`]: https://docs.rs/kurbo/latest/kurbo/trait.ParamCurveArea.html
-    ///
-    /// <https://nils-olovsson.se/articles/area_of_the_polygon_and_greens_theorem/>
-    fn area(&self) -> f64 {
-        // Helpful math:
-        //
-        // Using Green's theorem, we claim that
-        // for some parametric function f(t)
-        // the signed area of that segment is:
-        // f(t) x f't() dt
-        //
-        // Line segment from A to B:
-        // f(t) = A + (B - A)t
-        // f'(t) = B - A
-        // f(t) x f'(t) = (A + (B - A)t) x (B - A)
-        // = (A - At + Bt) x (B - A)
-        // = A x B - A x A - At x B + A x At + Bt x B - Bt x A
-        // = A x B - At x B + A x At + Bt x B - Bt x A
-        // = A x B - t(A x B) + t(A x A) + t(B x B) - t(B x A)
-        // = A x B - t(A x B) - t(B x A)
-        // = A x B - t(A x B) + t(A x B)
-        // = A x B
-        //
-        // Quadratic Bezier from A to B with C as the control point:
-        // f(t) = (1 - t)^2 * A + 2t(1 - t) * C + t^2 * B
-        // f'(t) = -2(1 - t) * A + 2(1 - 2t) C + 2t * B
-        //       = 2tA - 2A + 2C - 4tC + 2tB
-        //       = 2tA - 2tC - 2A + 2C - 2tC + 2tB
-        //       = 2t(A - C) + 2(C - A) + 2t(B - C)
-        //       = 2(1 - t)(C - A) + 2t(B - C)
-        // Now let u = 1 - t.
-        // f(t) = u^2 * A + 2t(u) * C + t^2 * B
-        // f'(t) = 2u(C - A) + 2t(B - C)
-        // f(t) x f'(t) = (u^2 * A + 2tu * C + t^2 * B) x 2u(C - A) + 2t(B - C)
-        // = (Au^2 + 2Ctu + Bt^2) x (2u(C - A) + 2t(B - C))
-        //
-        // Distribute Au^2:
-        // u^2*2u * (A x (C - A)) + u^2*2t * (A x (B - C)) = 2u^3 * (A x C - A x A) + 2tu^2 * (A x B - A x C))
-        //                                                 = 2u^3 (A x C) + 2tu^2 * (A x B - A x C)
-        //
-        // Distribute 2Ctu:
-        // 2Ctu x (2u(C - A) + 2t(B - C)) = 4tu^2 * (C x (C - A)) + 4ut^2 * (C x (B - C))
-        //                                = 4tu^2 * (C x -A) + 4ut^2 * (C x B)
-        //                                = 4tu^2 * (A x C) + 4ut^2 * (C x B)
-        //
-        // Distribute Bt^2:
-        // Bt^2 x (2u(C - A) + 2t(B - C)) = 2ut^2 * (B x (C - A)) + 2t^3 (B x (B - C))
-        //                                = 2ut^2 * (B x C - B x A) + 2t^3 (B x B - B x C)
-        //                                = 2ut^2 * (B x C - B x A) + 2t^3 (-B x C)
-        //                                = 2ut^2 * (B x C - B x A) - 2t^3 (C x B)
-        //
-        // Adding the results together we get:
-        // 2u^3 (A x C) + 2tu^2 * (A x B - A x C)
-        //      + 4tu^2 * (A x C) + 4ut^2 * (C x B)
-        //      + 2ut^2 * (B x C - B x A) - 2t^3 (C x B)
-        // = (2u^3 + 4tu^2) * (A x C) + (4ut^2 - 2t^3) * (C x B) + 2ut^2 * (B x C) - 2ut^2 (B x A)
-        // = (2u^3 + 4tu^2) * (A x C) + (4ut^2 - 2t^3) * (C x B) - 2ut^2 * (C x B) - 2ut^2 (B x A)
-        // = (2u^3 + 4tu^2) * (A x C) + (4ut^2 - 2t^3 - 2ut^2) * (C x B) - 2ut^2 (B x A)
-        // to be continued...
-
-        let cross = |a: Point<f64>, b: Point<f64>| -> f64 { a.to_vector().cross(b.to_vector()) };
-
-        0.5 * match *self {
-            DrawCommand::LineTo(LineSegment { from, to }) => cross(from, to),
-            DrawCommand::Arc(svg_arc) => {
-                let arc = svg_arc.to_exact_arc();
-                arc.radii.x * arc.radii.y * arc.sweep_angle.radians
-                    + arc.center.to_vector().cross(svg_arc.to - svg_arc.from)
-            }
-            DrawCommand::QuadraticBezier(qbs) => {
-                (2.0 / 3.0) * cross(qbs.from, qbs.ctrl)
-                    + (1.0 / 3.0) * cross(qbs.from, qbs.to)
-                    + (2.0 / 3.0) * cross(qbs.ctrl, qbs.to)
-            }
-            DrawCommand::CubicBezier(cbs) => {
-                (6.0 * cross(cbs.from, cbs.ctrl1)
-                    + 3.0 * cross(cbs.from, cbs.ctrl2)
-                    + cross(cbs.from, cbs.to)
-                    + 3.0 * cross(cbs.ctrl1, cbs.ctrl2)
-                    + 3.0 * cross(cbs.ctrl1, cbs.to)
-                    + 6.0 * cross(cbs.ctrl2, cbs.to))
-                    / 10.0
-            }
+impl SignedArea for DrawCommand {
+    /// Signed area under this command using Green's theorem relative to `origin`.
+    fn signed_area_relative_to(&self, origin: Point) -> f64 {
+        match self {
+            DrawCommand::LineTo(line) => line.signed_area_relative_to(origin),
+            DrawCommand::Arc(svg_arc) => svg_arc.signed_area_relative_to(origin),
+            DrawCommand::QuadraticBezier(qbs) => qbs.signed_area_relative_to(origin),
+            DrawCommand::CubicBezier(cbs) => cbs.signed_area_relative_to(origin),
         }
     }
+}
 
+impl DrawCommand {
     /// Checks whether two commands are approximately equal within [`VERTEX_SNAP_EPSILON`].
     fn approx_eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -270,7 +201,7 @@ impl DrawCommand {
 
 impl Shape {
     /// Classifies `point` relative to this filled shape under the given [`FillRule`].
-    pub fn contains_point(&self, point: Point<f64>, rule: FillRule) -> PointLocation {
+    pub fn contains_point(&self, point: Point, rule: FillRule) -> PointLocation {
         match self.outer.contains_point(point, rule) {
             loc @ (PointLocation::Exterior | PointLocation::Boundary) => loc,
             PointLocation::Interior => {
@@ -344,8 +275,8 @@ struct DirectedEdge {
     from: usize,
     to: usize,
     command: DrawCommand,
-    tan_from: Vector<f64>,
-    tan_to: Vector<f64>,
+    tan_from: Vector,
+    tan_to: Vector,
 }
 
 /// Raw input to [`strokes_to_shapes`].
@@ -387,6 +318,12 @@ impl<'a> InputStrokes<'a> {
                     .map(move |(c_idx, cmd)| (cmd, s_idx, c_idx, s_len))
             })
             .collect();
+
+        if commands.iter().any(|&(cmd, ..)| {
+            matches!(cmd, DrawCommand::CubicBezier(cbs) if cbs.self_intersection().is_some())
+        }) {
+            return true;
+        }
 
         if commands.len() < 2 {
             return false;
@@ -642,6 +579,24 @@ impl<'a> InputStrokes<'a> {
         };
 
         for (i, cmd_i) in commands.iter().enumerate() {
+            if let DrawCommand::CubicBezier(cbs) = cmd_i
+                && let Some((t1, t2)) = cbs.self_intersection()
+                && let Some(s) = splits_by_t.get_mut(i)
+            {
+                if is_interior_split(cmd_i, t1) {
+                    s.push(t1);
+                }
+                if is_interior_split(cmd_i, t2) {
+                    s.push(t2);
+                }
+                // Split the closed self-loop `[t1, t2]` at its midpoint into two open edges so
+                // `build_boundary_graph`'s ray cast (which skips `orig_segment` itself) sees the
+                // opposite side of the loop.
+                let t_mid = f64::midpoint(t1, t2);
+                if is_interior_split(cmd_i, t_mid) {
+                    s.push(t_mid);
+                }
+            }
             for entry in tree.locate_in_envelope_intersecting(inflated_envelope(cmd_i)) {
                 let j = entry.data;
                 if j > i {
@@ -666,9 +621,14 @@ impl<'a> InputStrokes<'a> {
         let mut segments = Vec::new();
         for (cmd, mut ts) in commands.into_iter().zip(splits_by_t) {
             ts.sort_unstable_by(f64::total_cmp);
-            ts.dedup_by(|a, b| {
-                (*a - *b).abs() < 0.5
-                    && (cmd.sample(*a) - cmd.sample(*b)).square_length() < VERTEX_SNAP_EPSILON_SQ
+            // Collapse only genuinely zero-length spans (both endpoint distance and midpoint
+            // distance below `VERTEX_SNAP_EPSILON`), so a self-intersecting cubic loop whose
+            // two split parameters map to the same crossing point is never collapsed.
+            ts.dedup_by(|b, a| {
+                let p_a = cmd.sample(*a);
+                (p_a - cmd.sample(*b)).square_length() < VERTEX_SNAP_EPSILON_SQ
+                    && (p_a - cmd.sample(f64::midpoint(*a, *b))).square_length()
+                        < VERTEX_SNAP_EPSILON_SQ
             });
 
             segments.extend(
@@ -714,12 +674,10 @@ impl SubdividedSegments {
             .iter()
             .skip(1)
             .map(DrawCommand::bounding_box)
-            .fold(first_seg.bounding_box(), |acc, b| {
-                Box2D::from_points([acc.min, acc.max, b.min, b.max])
-            });
-        let ray_len = all_bbox.size().to_vector().length() + RAY_PADDING;
+            .fold(first_seg.bounding_box(), |acc, b| acc.union(&b));
+        let ray_len = all_bbox.size().length() + RAY_PADDING;
 
-        let mut snap_vertex = |point: Point<f64>| {
+        let mut snap_vertex = |point: Point| {
             let pt = [point.x, point.y];
             if let Some(entry) = vertex_tree
                 .locate_within_distance(pt, VERTEX_SNAP_EPSILON_SQ)
@@ -749,25 +707,25 @@ impl SubdividedSegments {
             let mut orig_reversed = orig_segment;
             orig_reversed.reverse();
 
-            // Cast rays from `midpoint` into the left/right half-planes against the
-            // subdivided segments, skipping `orig_segment` itself and any coincident
-            // duplicate rather than using a spatial dead-zone around `midpoint`.
-            let ray_is_filled = |ray_dir: Vector<f64>| {
+            // Cast rays from `midpoint` into the left/right half-planes against all subdivided
+            // segments. For `orig_segment` itself (and any coincident duplicate), skip only the
+            // trivial ray-origin hit (`u_ray ≈ 0`) rather than the entire segment, so a ray
+            // entering the concave side of a curved segment still counts far-side self-crossings.
+            let ray_is_filled = |ray_dir: Vector| {
                 let ray = LineSegment {
                     from: midpoint,
                     to: midpoint + ray_dir * ray_len,
                 };
-                let relation = self
-                    .segments
-                    .iter()
-                    .enumerate()
-                    .filter(|&(idx, other)| {
-                        idx != seg_idx
-                            && !other.approx_eq(&orig_segment)
-                            && !other.approx_eq(&orig_reversed)
-                    })
-                    .fold(PointRelation::default(), |mut acc, (_, other)| {
-                        for (t_cmd, _u_ray) in other.intersections(&ray) {
+                let relation = self.segments.iter().enumerate().fold(
+                    PointRelation::default(),
+                    |mut acc, (idx, other)| {
+                        let is_self_or_dup = idx == seg_idx
+                            || other.approx_eq(&orig_segment)
+                            || other.approx_eq(&orig_reversed);
+                        for (t_cmd, u_ray) in other.intersections(&ray) {
+                            if is_self_or_dup && u_ray * ray_len <= VERTEX_SNAP_EPSILON {
+                                continue;
+                            }
                             let curve_tangent = other.tangent(t_cmd);
                             acc.crossings += 1;
                             acc.winding += if ray_dir.cross(curve_tangent).is_sign_positive() {
@@ -777,7 +735,8 @@ impl SubdividedSegments {
                             };
                         }
                         acc
-                    });
+                    },
+                );
                 relation.is_filled(self.fill_rule)
             };
 
@@ -1027,22 +986,24 @@ pub fn strokes_to_shapes(closed_paths: &[Stroke], fill_rule: FillRule) -> Vec<Sh
 #[cfg(test)]
 mod tests {
     use hegel::{TestCase, generators as gs};
-    use lyon_geom::{Box2D, Point, Transform, point, vector};
 
     use super::*;
-    use crate::turtle::elements::{
-        FillRule, Stroke,
-        test_generators::{
-            circle_stroke_at, coord, fill_rule, point_in, poly_stroke, rect_in, rect_stroke,
-            simple_polygon_stroke,
+    use crate::{
+        geom::primitives::{Box2D, Point, Transform, point, vector},
+        turtle::elements::{
+            FillRule, Stroke,
+            test_generators::{
+                circle_stroke_at, coord, fill_rule, point_in, poly_stroke, rect_in, rect_stroke,
+                simple_polygon_stroke,
+            },
         },
     };
 
-    const POLY_BOUNDS: Box2D<f64> = Box2D::new(Point::new(-20.0, -20.0), Point::new(20.0, 20.0));
+    const POLY_BOUNDS: Box2D = Box2D::new(Point::new(-20.0, -20.0), Point::new(20.0, 20.0));
 
     /// Reference point-in-fill membership evaluated directly from raw input strokes.
     /// Returns `None` if `probe` lies on the boundary of any stroke.
-    fn raw_strokes_filled(strokes: &[Stroke], probe: Point<f64>, rule: FillRule) -> Option<bool> {
+    fn raw_strokes_filled(strokes: &[Stroke], probe: Point, rule: FillRule) -> Option<bool> {
         let mut winding = 0_i32;
         let mut crossings = 0_usize;
         for stroke in strokes {
@@ -1061,7 +1022,7 @@ mod tests {
 
     /// Point-in-shapes membership for simplified `Shape`s.
     /// Returns `None` if `probe` lies on any outer or hole boundary.
-    fn shapes_filled(shapes: &[Shape], probe: Point<f64>) -> Option<bool> {
+    fn shapes_filled(shapes: &[Shape], probe: Point) -> Option<bool> {
         let mut inside = false;
         for shape in shapes {
             match shape.contains_point(probe, FillRule::EvenOdd) {
@@ -1082,7 +1043,7 @@ mod tests {
             .sum()
     }
 
-    fn near_any_boundary(strokes: &[Stroke], probe: Point<f64>, margin: f64) -> bool {
+    fn near_any_boundary(strokes: &[Stroke], probe: Point, margin: f64) -> bool {
         strokes.iter().any(|stroke| {
             stroke.commands().iter().any(|cmd| match cmd {
                 DrawCommand::LineTo(line) => (line.closest_point(probe) - probe).length() < margin,
@@ -1093,8 +1054,7 @@ mod tests {
 
     #[hegel::test]
     fn stroke_contains_point_geometric_invariants(tc: TestCase) {
-        const PROBE_BOUNDS: Box2D<f64> =
-            Box2D::new(Point::new(-25.0, -25.0), Point::new(25.0, 25.0));
+        const PROBE_BOUNDS: Box2D = Box2D::new(Point::new(-25.0, -25.0), Point::new(25.0, 25.0));
 
         let stroke = tc.draw(simple_polygon_stroke(POLY_BOUNDS));
         let rule = tc.draw(fill_rule());
@@ -1147,8 +1107,7 @@ mod tests {
 
     #[hegel::test]
     fn strokes_to_shapes_preserves_membership_and_winding(tc: TestCase) {
-        const PROBE_BOUNDS: Box2D<f64> =
-            Box2D::new(Point::new(-22.0, -22.0), Point::new(22.0, 22.0));
+        const PROBE_BOUNDS: Box2D = Box2D::new(Point::new(-22.0, -22.0), Point::new(22.0, 22.0));
 
         let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
         let mut strokes = Vec::with_capacity(count);
@@ -1169,7 +1128,7 @@ mod tests {
                 // Quantize polygon vertices to the same 0.1 grid as rectangles to avoid
                 // sub-VERTEX_SNAP_EPSILON collinear near-duplicates.
                 let stroke = tc.draw(simple_polygon_stroke(POLY_BOUNDS));
-                let pts: Vec<Point<f64>> = stroke
+                let pts: Vec<Point> = stroke
                     .commands()
                     .iter()
                     .map(|c| {
@@ -1463,5 +1422,148 @@ mod tests {
             ),
             "probe (-7.0, 0.0) should be filled under EvenOdd; shapes={shapes:?}"
         );
+    }
+
+    #[hegel::test]
+    fn self_intersecting_cubic_strokes_preserve_membership_and_winding(tc: TestCase) {
+        use core::f64::consts::TAU;
+
+        use crate::geom::{
+            curves::CubicBezierSegment,
+            primitives::Angle,
+            traits::{ParamCurve, Transformable},
+        };
+
+        // Construct a general-position self-intersecting cubic loop by planting `(t1, t2)` via
+        // linear solve for `ctrl2` (or `ctrl1`) so `B(t1) == B(t2)`, then closing `to -> from`.
+        let t1 = tc.draw(coord(0.12, 0.42));
+        let t2 = tc.draw(coord(t1 + 0.18, 0.88));
+        let half_base = tc.draw(coord(0.8, 6.0));
+        let peak_x = tc.draw(coord(-4.0, 4.0));
+        let peak_y = tc.draw(coord(1.5, 8.0));
+        let from = point(-half_base, 0.0);
+        let to = point(half_base, 0.0);
+        let other = point(peak_x, peak_y);
+
+        let w0 = |t: f64| (1.0 - t).powi(3);
+        let w1 = |t: f64| 3.0 * (1.0 - t).powi(2) * t;
+        let w2 = |t: f64| 3.0 * (1.0 - t) * t.powi(2);
+        let w3 = |t: f64| t.powi(3);
+        let dw1 = w1(t2) - w1(t1);
+        let dw2 = w2(t2) - w2(t1);
+        let base_cbs = if dw2.abs() >= dw1.abs() {
+            let rhs = (from - Point::zero()) * (w0(t1) - w0(t2))
+                + (other - Point::zero()) * (w1(t1) - w1(t2))
+                + (to - Point::zero()) * (w3(t1) - w3(t2));
+            CubicBezierSegment {
+                from,
+                ctrl1: other,
+                ctrl2: Point::zero() + rhs / dw2,
+                to,
+            }
+        } else {
+            let rhs = (from - Point::zero()) * (w0(t1) - w0(t2))
+                + (other - Point::zero()) * (w2(t1) - w2(t2))
+                + (to - Point::zero()) * (w3(t1) - w3(t2));
+            CubicBezierSegment {
+                from,
+                ctrl1: Point::zero() + rhs / dw1,
+                ctrl2: other,
+                to,
+            }
+        };
+
+        // Apply arbitrary rotation, scale, and translation so axes and coordinates aren't aligned.
+        let rot = Angle::radians(tc.draw(coord(0.0, TAU)));
+        let sx = tc.draw(coord(0.5, 2.5));
+        let sy = tc.draw(coord(0.5, 2.5));
+        let tx = tc.draw(coord(-15.0, 15.0));
+        let ty = tc.draw(coord(-15.0, 15.0));
+        let xform = Transform::scale(sx, sy)
+            .then_rotate(rot)
+            .then_translate(vector(tx, ty));
+        let loop_cbs = base_cbs.transformed(&xform);
+
+        let Some((st1, st2)) = loop_cbs.self_intersection() else {
+            return;
+        };
+        let crossing = loop_cbs.sample(st1);
+        let loop_mid = loop_cbs.sample(f64::midpoint(st1, st2));
+        // Keep the crossing and loop well-separated from endpoints and above `VERTEX_SNAP_EPSILON`.
+        let chord = LineSegment {
+            from: loop_cbs.to,
+            to: loop_cbs.from,
+        };
+        tc.assume(
+            (loop_mid - crossing).length() >= 0.25
+                && (crossing - loop_cbs.from).length() >= 0.25
+                && (crossing - loop_cbs.to).length() >= 0.25
+                && (chord.closest_point(crossing) - crossing).length() >= 0.15
+                && loop_cbs.intersections(&chord).len() <= 2,
+        );
+
+        let mut stroke = Stroke::new(
+            loop_cbs.from,
+            vec![
+                DrawCommand::CubicBezier(loop_cbs),
+                DrawCommand::LineTo(chord),
+            ],
+            None,
+        );
+        if tc.draw(gs::booleans()) {
+            stroke.reverse();
+        }
+        let strokes = vec![stroke];
+        let rule = tc.draw(fill_rule());
+
+        let shapes = strokes_to_shapes(&strokes, rule);
+        assert!(
+            !shapes.is_empty(),
+            "self-intersecting cubic must produce planarized shapes under {rule:?}"
+        );
+
+        for shape in &shapes {
+            assert!(
+                shape.outer.signed_area() > 0.0,
+                "outer contour must be CCW, got {}",
+                shape.outer.signed_area()
+            );
+            for hole in &shape.holes {
+                assert!(
+                    hole.signed_area() < 0.0,
+                    "hole contour must be CW, got {}",
+                    hole.signed_area()
+                );
+            }
+        }
+
+        // Targeted probes inside the self-loop, inside the chord pocket, and random bbox probes.
+        let bbox = strokes
+            .first()
+            .expect("non-empty strokes")
+            .bounding_box()
+            .inflate(1.0, 1.0);
+        let mut probes = vec![
+            crossing.lerp(loop_mid, 0.5),
+            crossing.lerp(chord.sample(0.5), 0.5),
+        ];
+        for _ in 0..12 {
+            probes.push(tc.draw(point_in(bbox)));
+        }
+
+        for probe in probes {
+            if near_any_boundary(&strokes, probe, 0.05) {
+                continue;
+            }
+            if let (Some(expected), Some(actual)) = (
+                raw_strokes_filled(&strokes, probe, rule),
+                shapes_filled(&shapes, probe),
+            ) {
+                assert_eq!(
+                    actual, expected,
+                    "self-intersecting cubic fill mismatch at {probe:?} under {rule:?}: expected {expected}, got {actual}, cbs={loop_cbs:?}"
+                );
+            }
+        }
     }
 }

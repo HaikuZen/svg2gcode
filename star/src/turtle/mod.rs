@@ -1,16 +1,17 @@
 use std::fmt::Debug;
 
 use log::warn;
-use lyon_geom::{
-    ArcFlags, Box2D, CubicBezierSegment, LineSegment, Point, QuadraticBezierSegment, SvgArc,
-    Vector,
-    euclid::{Angle, default::Transform2D},
-    point, vector,
-};
 use svgtypes::PathSegment;
 
-use self::elements::{Shape, Transformed};
-use crate::turtle::elements::{DrawCommand, FillRule, Stroke, clip::ClipStack};
+use self::elements::Shape;
+use crate::{
+    geom::{
+        curves::{ArcFlags, CubicBezierSegment, LineSegment, QuadraticBezierSegment, SvgArc},
+        primitives::{Angle, Box2D, Point, Transform, Vector, point, vector},
+        traits::Transformable,
+    },
+    turtle::elements::{DrawCommand, FillRule, Stroke, clip::ClipStack},
+};
 
 /// Intermediate representation of elements used by a [`Turtle`].
 pub mod elements;
@@ -65,16 +66,16 @@ pub trait Turtle: Debug {
 pub(crate) struct Terrarium<T: Turtle + std::fmt::Debug> {
     turtle: T,
     has_begun: bool,
-    current_position: Point<f64>,
-    initial_position: Point<f64>,
+    current_position: Point,
+    initial_position: Point,
     transform_stack: TransformStack,
-    previous_quadratic_control: Option<Point<f64>>,
-    previous_cubic_control: Option<Point<f64>>,
+    previous_quadratic_control: Option<Point>,
+    previous_cubic_control: Option<Point>,
     comment: Option<String>,
     /// Source color for the strokes of the next path.
     color: Option<Rgb>,
-    current_bounds: Option<Box2D<f64>>,
-    bounds_stack: Vec<Option<Box2D<f64>>>,
+    current_bounds: Option<Box2D>,
+    bounds_stack: Vec<Option<Box2D>>,
     clip_stack: ClipStack,
 }
 
@@ -105,7 +106,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
         self.clip_stack.pop_clip()
     }
 
-    pub fn push_viewport_bounds(&mut self, viewport_box: Box2D<f64>) {
+    pub fn push_viewport_bounds(&mut self, viewport_box: Box2D) {
         let new_bounds = self
             .current_transform()
             .outer_transformed_box(&viewport_box);
@@ -116,7 +117,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
         self.push_bounds(combined_bounds);
     }
 
-    pub fn push_viewport_clip(&mut self, viewport_box: Box2D<f64>) {
+    pub fn push_viewport_clip(&mut self, viewport_box: Box2D) {
         // TODO: this is breaking the turtle abstraction a little
         let t = self.current_transform();
         let p1 = t.transform_point(point(viewport_box.min.x, viewport_box.min.y));
@@ -138,7 +139,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
         }]);
     }
 
-    pub fn push_bounds(&mut self, bounds: Option<Box2D<f64>>) {
+    pub fn push_bounds(&mut self, bounds: Option<Box2D>) {
         self.bounds_stack.push(self.current_bounds);
         self.current_bounds = bounds;
     }
@@ -149,7 +150,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
 
     /// Move the turtle to the given absolute/relative coordinates in the current transform
     /// <https://www.w3.org/TR/SVG/paths.html#PathDataMovetoCommands>
-    fn move_to(&mut self, abs: bool, x: f64, y: f64) -> Point<f64> {
+    fn move_to(&mut self, abs: bool, x: f64, y: f64) -> Point {
         let inverse_transform = self
             .current_transform_inverse()
             .expect("transform is invertible");
@@ -178,11 +179,8 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
     /// <https://www.w3.org/TR/SVG/paths.html#PathDataClosePathCommand>
     fn close(&mut self) -> Option<DrawCommand> {
         // See https://www.w3.org/TR/SVG/paths.html#Segment-CompletingClosePath
-        let command = if (self.current_position - self.initial_position)
-            .abs()
-            .lower_than(vector(f64::EPSILON, f64::EPSILON))
-            .all()
-        {
+        let diff = self.current_position - self.initial_position;
+        let command = if diff.x.abs() < f64::EPSILON && diff.y.abs() < f64::EPSILON {
             None
         } else {
             Some(DrawCommand::LineTo(LineSegment {
@@ -233,9 +231,9 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
     fn cubic_bezier(
         &mut self,
         abs: bool,
-        mut ctrl1: Point<f64>,
-        mut ctrl2: Point<f64>,
-        mut to: Point<f64>,
+        mut ctrl1: Point,
+        mut ctrl2: Point,
+        mut to: Point,
     ) -> DrawCommand {
         let from = self.current_position;
         if !abs {
@@ -270,12 +268,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
 
     /// Draw a shorthand/smooth cubic bezier segment, where the first control point was already given
     /// <https://www.w3.org/TR/SVG/paths.html#PathDataCubicBezierCommands>
-    fn smooth_cubic_bezier(
-        &mut self,
-        abs: bool,
-        mut ctrl2: Point<f64>,
-        mut to: Point<f64>,
-    ) -> DrawCommand {
+    fn smooth_cubic_bezier(&mut self, abs: bool, mut ctrl2: Point, mut to: Point) -> DrawCommand {
         let from = self.current_position;
         let ctrl1 = self.previous_cubic_control.unwrap_or(self.current_position);
         if !abs {
@@ -310,7 +303,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
 
     /// Draw a shorthand/smooth cubic bezier segment, where the control point was already given
     /// <https://www.w3.org/TR/SVG/paths.html#PathDataQuadraticBezierCommands>
-    fn smooth_quadratic_bezier(&mut self, abs: bool, mut to: Point<f64>) -> DrawCommand {
+    fn smooth_quadratic_bezier(&mut self, abs: bool, mut to: Point) -> DrawCommand {
         let from = self.current_position;
         let ctrl = self
             .previous_quadratic_control
@@ -340,12 +333,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
 
     /// Draw a quadratic bezier segment
     /// <https://www.w3.org/TR/SVG/paths.html#PathDataQuadraticBezierCommands>
-    fn quadratic_bezier(
-        &mut self,
-        abs: bool,
-        mut ctrl: Point<f64>,
-        mut to: Point<f64>,
-    ) -> DrawCommand {
+    fn quadratic_bezier(&mut self, abs: bool, mut ctrl: Point, mut to: Point) -> DrawCommand {
         let from = self.current_position;
         if !abs {
             let inverse_transform = self
@@ -377,10 +365,10 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
     fn elliptical(
         &mut self,
         abs: bool,
-        radii: Vector<f64>,
-        x_rotation: Angle<f64>,
+        radii: Vector,
+        x_rotation: Angle,
         flags: ArcFlags,
-        mut to: Point<f64>,
+        mut to: Point,
     ) -> DrawCommand {
         let from = self
             .current_transform_inverse()
@@ -434,7 +422,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
     pub fn image(
         &mut self,
         image: image::DynamicImage,
-        image_to_user: Transform2D<f64>,
+        image_to_user: Transform,
         preserve_aspect_ratio: svgtypes::AspectRatio,
     ) {
         let (image, transformed_box) = self::elements::image_ops::transform_image(
@@ -461,7 +449,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
     /// Push a generic transform onto the stack
     /// Could be any valid CSS transform <https://drafts.csswg.org/css-transforms-1/#typedef-transform-function>
     /// <https://www.w3.org/TR/SVG/coords.html#InterfaceSVGTransform>
-    pub fn push_transform(&mut self, trans: Transform2D<f64>) {
+    pub fn push_transform(&mut self, trans: Transform) {
         self.transform_stack.push(trans);
     }
 
@@ -471,11 +459,11 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
         self.transform_stack.pop();
     }
 
-    pub fn current_transform(&self) -> Transform2D<f64> {
+    pub fn current_transform(&self) -> Transform {
         self.transform_stack.current()
     }
 
-    pub fn current_transform_inverse(&self) -> Option<Transform2D<f64>> {
+    pub fn current_transform_inverse(&self) -> Option<Transform> {
         self.transform_stack.current_inverse()
     }
 
@@ -503,7 +491,7 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
         let path_color = self.color.take();
         let mut strokes = vec![];
 
-        let mut push_stroke = |stroke_start: Point<f64>, commands: &mut Vec<DrawCommand>| {
+        let mut push_stroke = |stroke_start: Point, commands: &mut Vec<DrawCommand>| {
             if commands.is_empty() {
                 return;
             }
@@ -679,31 +667,31 @@ impl<T: Turtle + std::fmt::Debug> Terrarium<T> {
 
 #[derive(Clone, Debug)]
 struct TransformStack {
-    stack: Vec<(Transform2D<f64>, Option<Transform2D<f64>>)>,
-    current: Transform2D<f64>,
-    inverse_current: Option<Transform2D<f64>>,
+    stack: Vec<(Transform, Option<Transform>)>,
+    current: Transform,
+    inverse_current: Option<Transform>,
 }
 
 impl Default for TransformStack {
     fn default() -> Self {
         Self {
             stack: vec![],
-            current: Transform2D::identity(),
-            inverse_current: Some(Transform2D::identity()),
+            current: Transform::identity(),
+            inverse_current: Some(Transform::identity()),
         }
     }
 }
 
 impl TransformStack {
-    fn current(&self) -> Transform2D<f64> {
+    fn current(&self) -> Transform {
         self.current
     }
 
-    fn current_inverse(&self) -> Option<Transform2D<f64>> {
+    fn current_inverse(&self) -> Option<Transform> {
         self.inverse_current
     }
 
-    fn push(&mut self, transform: Transform2D<f64>) {
+    fn push(&mut self, transform: Transform) {
         self.stack.push((self.current, self.inverse_current));
         // https://stackoverflow.com/questions/18582935/the-applying-order-of-svg-transforms
         self.current = transform.then(&self.current);
@@ -730,7 +718,7 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct BoundsTurtle {
-        bounds: Option<lyon_geom::Box2D<f64>>,
+        bounds: Option<Box2D>,
     }
 
     impl Turtle for BoundsTurtle {
@@ -739,12 +727,7 @@ mod tests {
         fn stroke(&mut self, stroke: Stroke) {
             let stroke_bounds = stroke.bounding_box();
             self.bounds = Some(match self.bounds {
-                Some(old) => lyon_geom::Box2D::from_points([
-                    old.min,
-                    old.max,
-                    stroke_bounds.min,
-                    stroke_bounds.max,
-                ]),
+                Some(old) => old.union(&stroke_bounds),
                 None => stroke_bounds,
             });
         }
@@ -758,7 +741,7 @@ mod tests {
     fn test_fit_to_area_scales_and_positions_drawing() {
         #[derive(Debug, Default)]
         struct BoundsTurtle {
-            bounds: Option<lyon_geom::Box2D<f64>>,
+            bounds: Option<crate::geom::primitives::Box2D>,
         }
         impl Turtle for BoundsTurtle {
             fn begin(&mut self) {}
@@ -766,7 +749,7 @@ mod tests {
             fn stroke(&mut self, stroke: Stroke) {
                 let b = stroke.bounding_box();
                 self.bounds = Some(match self.bounds {
-                    Some(old) => lyon_geom::Box2D::from_points([old.min, old.max, b.min, b.max]),
+                    Some(old) => old.union(&b),
                     None => b,
                 });
             }
@@ -810,7 +793,10 @@ mod tests {
                 // Shrink-only keeps the 40mm x 20mm size when the drawing already fits.
                 let (expected_min, expected_max) =
                     if shrink_only && expected_max.x - expected_min.x > 40. {
-                        (expected_min, expected_min + lyon_geom::vector(40., 20.))
+                        (
+                            expected_min,
+                            expected_min + crate::geom::primitives::vector(40., 20.),
+                        )
                     } else {
                         (expected_min, expected_max)
                     };

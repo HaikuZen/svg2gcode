@@ -128,6 +128,12 @@ struct ParserState<'a> {
     data: &'a [u8],
     pos: usize,
     mode: Mode,
+    seen_job_start: bool,
+    /// Job-level DPI (`*t#R`), persisted across raster blocks.
+    job_dpi: u32,
+    /// Job-level raster speed (`&z#S`), persisted across raster blocks.
+    job_raster_speed: u8,
+    in_raster: bool,
     raster: RasterAccum,
     row_x: u32,
     row_y: u32,
@@ -146,13 +152,17 @@ impl<'a> ParserState<'a> {
             data,
             pos: 0,
             mode: Mode::Pcl,
+            seen_job_start: false,
+            job_dpi: 0,
+            job_raster_speed: 0,
+            in_raster: false,
             raster: RasterAccum::default(),
             row_x: 0,
             row_y: 0,
             row_width: None,
             vec_power: None,
             vec_speed: None,
-            vec_freq: None,
+            vec_freq: Some(2500),
             vec_air_assist: None,
             settings_changed: false,
             pen_down: false,
@@ -343,10 +353,27 @@ impl<'a> ParserState<'a> {
                             .map_or_else(String::new, |b| String::from_utf8_lossy(b).into_owned());
                         self.pos += len;
                         self.skip_to_eol();
+                        self.seen_job_start = true;
                         events.push(LaserEvent::JobStart { title });
                     } else if self.remaining().starts_with(b"@PJL EOJ") {
                         self.pos += 8;
                         self.skip_to_eol();
+                        if self.seen_job_start {
+                            if self.job_dpi == 0 {
+                                return Err(self.err("job missing non-zero PCL DPI (*t#R)"));
+                            }
+                            if self.job_raster_speed == 0 {
+                                return Err(
+                                    self.err("job missing non-zero PCL raster speed (&z#S)")
+                                );
+                            }
+                            let trailer = self.remaining();
+                            if !trailer.starts_with(b"&NPg&\r\n\0")
+                                && trailer.first_chunk::<8>() != Some(&[0u8; 8])
+                            {
+                                return Err(self.err("missing post-EOJ trailer"));
+                            }
+                        }
                         events.push(LaserEvent::JobEnd);
                     }
                 } else if self.remaining().starts_with(b"1B") {
@@ -427,9 +454,10 @@ impl<'a> ParserState<'a> {
         match (paramchar, group, term) {
             // &y group
             (b'&', 'y', b'P') => {
-                if (0..=100).contains(&value) {
-                    self.raster.power = value as u8;
+                if !(0..=100).contains(&value) {
+                    return Err(self.err(format!("invalid PCL raster power: {value}")));
                 }
+                self.raster.power = value as u8;
             }
             (b'&', 'y', b'A') => {
                 // Firmware only treats &y#A as a boolean autofocus enable (0 = no-op).
@@ -445,26 +473,31 @@ impl<'a> ParserState<'a> {
             }
             // &z group
             (b'&', 'z', b'S') => {
-                if (0..=100).contains(&value) {
-                    self.raster.speed = value as u8;
+                if !(1..=100).contains(&value) {
+                    return Err(self.err(format!("invalid PCL raster speed: {value}")));
                 }
+                self.raster.speed = value as u8;
+                self.job_raster_speed = value as u8;
             }
             (b'&', 'z', b'A') => match value {
                 0 => self.raster.air_assist = Some(false),
                 1 => self.raster.air_assist = Some(true),
                 2 => self.raster.air_assist = None,
-                _ => {}
+                _ => return Err(self.err(format!("invalid PCL air assist: {value}"))),
             },
             // *t group
             (b'*', 't', b'R') => {
-                if matches!(value, 75 | 150 | 200 | 300 | 400 | 600 | 800 | 1200) {
-                    self.raster.dpi = value as u32;
+                if !matches!(value, 75 | 150 | 200 | 300 | 400 | 600 | 800 | 1200) {
+                    return Err(self.err(format!("unsupported PCL DPI: {value}")));
                 }
+                self.raster.dpi = value as u32;
+                self.job_dpi = value as u32;
             }
             // *r group
             (b'*', 'r', b'S') => self.raster.width = value as u32,
             (b'*', 'r', b'T') => self.raster.height = value as u32,
             (b'*', 'r', b'A') => {
+                self.in_raster = true;
                 events.push(LaserEvent::BeginRaster {
                     power: self.raster.power,
                     speed: self.raster.speed,
@@ -477,6 +510,7 @@ impl<'a> ParserState<'a> {
                 });
             }
             (b'*', 'r', b'C') => {
+                self.in_raster = false;
                 events.push(LaserEvent::EndRaster);
                 // Preserve job-level latched flags (dpi, bottom_up, air_assist) across raster blocks.
                 let dpi = self.raster.dpi;
@@ -501,6 +535,17 @@ impl<'a> ParserState<'a> {
                 self.row_width = Some(value);
             }
             (b'*', 'b', b'W') => {
+                if !self.in_raster {
+                    return Err(self.err("*b#W outside active raster block (*r1A..*rC)"));
+                }
+                let Some(row_width) = self.row_width else {
+                    return Err(self.err("*b#W missing preceding row width (*b#A)"));
+                };
+                if value < 0 || value % 4 != 0 {
+                    return Err(
+                        self.err(format!("*b{value}W: raster payload must be 4-byte aligned"))
+                    );
+                }
                 let n = value as usize;
                 let Some(raw) = self.data.get(self.pos..self.pos + n) else {
                     return Err(self.err(format!(
@@ -510,7 +555,7 @@ impl<'a> ParserState<'a> {
                 };
                 let decoded = packbits::decode(raw);
                 self.pos += n;
-                let rtl = self.row_width.is_some_and(|w| w < 0);
+                let rtl = row_width < 0;
                 events.push(LaserEvent::RasterRow {
                     x: self.row_x,
                     y: self.row_y,
@@ -572,10 +617,10 @@ impl<'a> ParserState<'a> {
 
         match (c1, c2) {
             (b'I', b'N') => {
-                // Initialize: reset all vector settings (IN always follows %1B in the driver).
+                // Initialize: reset vector settings; firmware defaults frequency to 2500 Hz.
                 self.vec_power = None;
                 self.vec_speed = None;
-                self.vec_freq = None;
+                self.vec_freq = Some(2500);
                 self.vec_air_assist = None;
                 self.settings_changed = false;
                 self.pen_down = false;
@@ -583,26 +628,29 @@ impl<'a> ParserState<'a> {
             }
             (b'X', b'R') => {
                 let freq = self.read_integer().unwrap_or(0);
-                if (10..=5000).contains(&freq) {
-                    self.vec_freq = Some(freq as u16);
-                    self.settings_changed = true;
+                if !(10..=5000).contains(&freq) {
+                    return Err(self.err(format!("invalid HPGL frequency: {freq}")));
                 }
+                self.vec_freq = Some(freq as u16);
+                self.settings_changed = true;
                 self.skip_semicolon();
             }
             (b'Y', b'P') => {
                 let power = self.read_integer().unwrap_or(0);
-                if (0..=100).contains(&power) {
-                    self.vec_power = Some(power as u8);
-                    self.settings_changed = true;
+                if !(0..=100).contains(&power) {
+                    return Err(self.err(format!("invalid HPGL power: {power}")));
                 }
+                self.vec_power = Some(power as u8);
+                self.settings_changed = true;
                 self.skip_semicolon();
             }
             (b'Z', b'S') => {
                 let speed = self.read_integer().unwrap_or(0);
-                if (0..=100).contains(&speed) {
-                    self.vec_speed = Some(speed as u8);
-                    self.settings_changed = true;
+                if !(1..=100).contains(&speed) {
+                    return Err(self.err(format!("invalid HPGL speed: {speed}")));
                 }
+                self.vec_speed = Some(speed as u8);
+                self.settings_changed = true;
                 self.skip_semicolon();
             }
             (b'W', b'A') => {
@@ -619,7 +667,7 @@ impl<'a> ParserState<'a> {
                         self.vec_air_assist = None;
                         self.settings_changed = true;
                     }
-                    _ => {}
+                    v => return Err(self.err(format!("invalid HPGL air assist: {v}"))),
                 }
                 self.skip_semicolon();
             }

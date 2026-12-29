@@ -230,6 +230,20 @@ fn use_symbol_produces_expected_gcode() {
     assert_close(actual, expected);
 }
 
+/// `x` and `y` on a `<use>` are a translation inside of its `transform`
+///
+/// <https://www.w3.org/TR/SVG2/struct.html#UseLayout>
+#[test]
+fn use_position_is_applied_before_its_transform() {
+    let with_position = get_actual(include_str!("../tests/use_transform.svg"), false, [None; 2]);
+    let manual = get_actual(
+        include_str!("../tests/use_transform_equivalent.svg"),
+        false,
+        [None; 2],
+    );
+    assert_close(with_position, manual);
+}
+
 #[test]
 fn transform_origin_produces_expected_gcode() {
     let svg = include_str!("../tests/transform_origin.svg");
@@ -523,19 +537,21 @@ fn pen_palette_groups_colors_and_skip_colors_drop_them() {
 
 mod hegel_tests {
     use hegel::{TestCase, generators as gs};
-    use lyon_geom::{
-        ArcFlags, CubicBezierSegment, LineSegment, Point, QuadraticBezierSegment, SvgArc, point,
-        vector,
-    };
     use rust_decimal::Decimal;
-    use svg2star::turtle::{
-        Turtle,
-        elements::{DrawCommand, Stroke},
+    use svg2star::{
+        geom::{
+            curves::{ArcFlags, CubicBezierSegment, LineSegment, QuadraticBezierSegment, SvgArc},
+            primitives::{Angle, Point, point, vector},
+        },
+        turtle::{
+            Turtle,
+            elements::{DrawCommand, Stroke},
+        },
     };
 
     use super::*;
 
-    fn draw_point(tc: &TestCase, near: Option<Point<f64>>, tol: f64) -> Point<f64> {
+    fn draw_point(tc: &TestCase, near: Option<Point>, tol: f64) -> Point {
         if let Some(p) = near
             && tc.draw(gs::booleans())
         {
@@ -550,7 +566,7 @@ mod hegel_tests {
         point(x, y)
     }
 
-    fn draw_stroke(tc: &TestCase, near: Option<Point<f64>>, tol: f64) -> (Stroke, Point<f64>) {
+    fn draw_stroke(tc: &TestCase, near: Option<Point>, tol: f64) -> (Stroke, Point) {
         let start = draw_point(tc, near, tol);
         let mut cur = start;
         let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
@@ -580,7 +596,7 @@ mod hegel_tests {
                             f64::from(tc.draw(gs::integers::<u16>().min_value(1).max_value(200)))
                                 * 0.05,
                         ),
-                        x_rotation: lyon_geom::Angle::zero(),
+                        x_rotation: Angle::zero(),
                         flags: ArcFlags {
                             large_arc: tc.draw(gs::booleans()),
                             sweep: tc.draw(gs::booleans()),

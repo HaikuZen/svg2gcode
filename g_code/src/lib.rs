@@ -3,11 +3,11 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 use g_code::emit::Token;
-use lyon_geom::Box2D;
 use roxmltree::Document;
 use rust_decimal::{Decimal, prelude::FromPrimitive};
 pub use svg2star::turtle::{LayerKey, Rgb, parse_color_list};
 use svg2star::{
+    geom::primitives::Box2D,
     lower::{ConversionOptions, svg_to_turtle},
     turtle::{ColorLayers, CoordinateSystem, LayerSplittingTurtle},
 };
@@ -49,7 +49,7 @@ pub fn svg_to_gcode_with_bounds<'a, 'input: 'a>(
     config: &GCodeConfig,
     options: ConversionOptions,
     machine: Machine<'input>,
-) -> (Vec<Token<'input>>, Option<Box2D<f64>>) {
+) -> (Vec<Token<'input>>, Option<Box2D>) {
     let turtle = svg_to_turtle(
         doc,
         &config.inner,
@@ -80,7 +80,7 @@ pub struct GCodeLayer<'input> {
     /// A complete program, with the begin and end sequences.
     pub program: Vec<Token<'input>>,
     /// Bounding box (in mm) of everything drawn on this layer.
-    pub bounds: Option<Box2D<f64>>,
+    pub bounds: Option<Box2D>,
     /// The source colors drawn on this layer.
     pub source_colors: Vec<Rgb>,
     /// Number of paths drawn on this layer.
@@ -128,9 +128,9 @@ pub fn svg_to_gcode_layers<'a, 'input: 'a>(
 }
 
 /// Combined bounding box of all layers, for [`check_bed_bounds`].
-pub fn layers_bounds(layers: &[GCodeLayer<'_>]) -> Option<Box2D<f64>> {
+pub fn layers_bounds(layers: &[GCodeLayer<'_>]) -> Option<Box2D> {
     layers
         .iter()
         .filter_map(|layer| layer.bounds)
-        .reduce(|a, b| Box2D::from_points([a.min, a.max, b.min, b.max]))
+        .reduce(|a, b| a.union(&b))
 }
